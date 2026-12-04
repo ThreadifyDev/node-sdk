@@ -4,10 +4,25 @@ All notable changes to the Threadify SDK will be documented in this file.
 
 ## [Unreleased]
 
-### Deprecated
-- `addContext(data, true)`: Threadify has no private context. The flag is now
-  ignored with a one-time warning, and the duplicate `private_<key>` field is no
-  longer sent. Values are stored as normal context.
+## [0.5.0] - 2026-12-04
+
+### Breaking changes
+- The Engine URL is now the required first argument:
+  `Threadify.connect(engineUrl, apiKey, serviceName?, options?)` and
+  `ThreadifyBrowser.connect(engineUrl, { getAccessToken, ... })`.
+  `Threadify.create()` requires `engineUrl`. There is no default hosted Engine
+  any more; the SDK derives the WebSocket and GraphQL paths from the URL.
+- Remove the `engineUrl`, `url`, `wsUrl` and `graphqlUrl` connect options
+  (`wsUrl` from the browser entry too). Passing them throws. In the browser,
+  `graphqlUrl` remains: it is your same-origin proxy for archived reads.
+- Remove the private context flag: `addContext(data, true)` now throws.
+  Threadify has no private context; values are stored as normal context, and
+  the duplicate `private_<key>` field is no longer sent.
+
+### Added
+- `subscribe()` and `unsubscribe()` accept the rulebook spelling of thread
+  events: `$thread.completed`, `$thread.cancelled` and `$thread.*` work the
+  same as `thread.completed`, `thread.cancelled` and `thread.*`.
 
 ### Fixed
 - TypeScript declarations now match the runtime: `ThreadInstance.cancel()`,
