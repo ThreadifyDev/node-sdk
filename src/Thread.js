@@ -6,6 +6,16 @@ import { ThreadifySpanExporter } from './OtelSpanExporter.js';
 import { CAN_QUERY, SHOULD_QUERY, NEXT_QUERY, decisionCandidate } from './Decisions.js';
 
 /**
+ * Rulebooks name thread events with a "$" ("$thread.completed"). Accept that
+ * spelling too, so the same name works in rules and in subscribe().
+ * @param {string} event
+ * @returns {string}
+ */
+function normalizeEvent(event) {
+  return typeof event === 'string' && event.startsWith('$thread.') ? event.slice(1) : event;
+}
+
+/**
  * Connection - Represents a WebSocket connection to Threadify Engine
  */
 export class Connection {
@@ -474,6 +484,7 @@ export class Connection {
    * thread.subscribe('thread.completed', (notif) => { ... });
    * thread.subscribe('thread.cancelled', (notif) => { ... });
    * thread.subscribe('thread.*', (notif) => { ... }); // All thread events
+   * thread.subscribe('$thread.completed', (notif) => { ... }); // Same as 'thread.completed' (rulebook spelling)
    * 
    * // Step-level events (3 params)
    * thread.subscribe('step.success', 'order_placed', (notif) => { ... });
@@ -486,6 +497,7 @@ export class Connection {
    * thread.subscribe('*', 'order_placed', (notif) => { ... });      // All events for this step
    */
   subscribe(event, stepNameOrHandler, handler) {
+    event = normalizeEvent(event);
     // Determine if this is 2-param (thread-level) or 3-param (step-level) signature
     let stepName;
     let actualHandler;
@@ -540,6 +552,7 @@ export class Connection {
    * thread.off('step.success', 'order_placed');
    */
   unsubscribe(event, stepName = '') {
+    event = normalizeEvent(event);
     const handlerKey = `${event}:${stepName}`;
     this.notificationHandlers.delete(handlerKey);
 

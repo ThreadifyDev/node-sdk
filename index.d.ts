@@ -543,7 +543,7 @@ export class Connection {
    * });
    */
   subscribe(event: string, stepIdentifier: string, handler: (notification: Notification) => void): Connection;
-  /** Thread-level events such as 'thread.completed' */
+  /** Thread-level events such as 'thread.completed' ('$thread.completed', the rulebook spelling, also works) */
   subscribe(event: string, handler: (notification: Notification) => void): Connection;
 
   /**
