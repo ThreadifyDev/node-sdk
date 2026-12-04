@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { Threadify } from '../src/index.js';
 const { THREADIFY_ENGINE_URL: engineUrl, THREADIFY_API_KEY: apiKey, THREADIFY_CONTRACT: contract } = process.env;
-const a = await Threadify.connect(apiKey, 'worker-service', { engineUrl });
-const b = await Threadify.connect(apiKey, 'worker-service', { engineUrl });
+const a = await Threadify.connect(engineUrl, apiKey, 'worker-service');
+const b = await Threadify.connect(engineUrl, apiKey, 'worker-service');
 const session = randomUUID();
 try {
   const first = await a.thread(session, { label: 'Contract session', contract, refs: { customerId: 'customer-1' } });

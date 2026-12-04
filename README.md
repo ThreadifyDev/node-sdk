@@ -26,16 +26,17 @@ npm install @threadify/sdk
 import { Threadify } from '@threadify/sdk';
 
 const connection = await Threadify.connect(
+  'https://threadify.example.com', // your Engine URL
   process.env.THREADIFY_API_KEY,
-  'my-service',
-  { engineUrl: 'https://threadify.example.com' }
+  'my-service'
 );
 ```
 
-Use the Engine URL from **Settings → Engine**. The SDK handles WebSocket and
-GraphQL paths automatically. Reverse-proxy prefixes, such as
-`https://example.com/threadify`, are preserved. `Threadify.create()` accepts the
-same `engineUrl` option. Do not combine it with explicit transport URL options.
+The Engine URL is required: Threadify is self-hosted, so there is no default
+Engine. Use the URL from **Settings → Engine**. The SDK derives the WebSocket and
+GraphQL paths from it, and keeps reverse-proxy prefixes such as
+`https://example.com/threadify`. `Threadify.create({ engineUrl, apiKey, serviceName })`
+takes the same URL.
 
 ## Use in a browser
 
@@ -73,8 +74,7 @@ Then use it in the browser:
 ```javascript
 import { ThreadifyBrowser } from '@threadify/sdk/browser';
 
-const connection = await ThreadifyBrowser.connect({
-  engineUrl: 'https://engine.example.com',
+const connection = await ThreadifyBrowser.connect('https://engine.example.com', {
   getAccessToken: async () => {
     const response = await fetch('/api/threadify/browser-token', { credentials: 'same-origin' });
     if (!response.ok) throw new Error('Could not obtain Threadify access');

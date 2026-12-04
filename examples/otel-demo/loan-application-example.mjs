@@ -7,6 +7,7 @@ import { Threadify } from '../../src/index.js';
 // Configuration
 // Pass the API key as an environment variable: THREADIFY_API_KEY=your_key node loan-application-example.mjs
 const API_KEY = process.env.THREADIFY_API_KEY || 'your-api-key-here';
+const ENGINE_URL = process.env.THREADIFY_ENGINE_URL || 'http://localhost:8081';
 
 // Utility for simulating async work
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -24,9 +25,7 @@ async function main() {
   // Initialize Threadify connection for the root service
   let connection;
   try {
-    connection = await Threadify.connect(API_KEY, 'api-gateway', {
-      // wsUrl: process.env.THREADIFY_WS_URL || 'ws://localhost:8081/threads',
-    });
+    connection = await Threadify.connect(ENGINE_URL, API_KEY, 'api-gateway');
     console.log('✅ Connected successfully!');
   } catch (err) {
     console.error('❌ Failed to connect to Threadify:', err.message);

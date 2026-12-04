@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Threadify } from '../src/index.js';
 import { ThreadifySpanExporter } from '../src/OtelSpanExporter.js';
 const [url, key, ref, expected] = process.argv.slice(2);
-const connection = await Threadify.connect(key, 'correlation-test', { wsUrl: url.replace('http', 'ws') + '/threads' });
+const connection = await Threadify.connect(url, key, 'correlation-test');
 const exporter = new ThreadifySpanExporter(connection);
 const ids = [];
 const start = connection.start.bind(connection);

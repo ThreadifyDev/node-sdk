@@ -65,7 +65,7 @@ test('SDK connect rejects HTTP upgrade denial with status and clears handshake t
   const server = http.createServer((_req,res) => {res.writeHead(429);res.end();});
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
   try {
-    await assert.rejects(Threadify.connect('key','test',{wsUrl:`ws://127.0.0.1:${server.address().port}/threads`}), {status:429,code:'THREADIFY_ALLOWANCE_EXCEEDED'});
+    await assert.rejects(Threadify.connect(`http://127.0.0.1:${server.address().port}`,'key','test'), {status:429,code:'THREADIFY_ALLOWANCE_EXCEEDED'});
   } finally {await new Promise(resolve => server.close(resolve));}
 });
 
@@ -76,6 +76,6 @@ test('SDK connect rejects an Engine close before the connect acknowledgement', a
   await new Promise(resolve => server.once('listening',resolve));
   server.on('connection',socket => socket.close(1008,'license_unavailable'));
   try {
-    await assert.rejects(Threadify.connect('key','test',{wsUrl:`ws://127.0.0.1:${server.address().port}/threads`}), {status:503,code:'THREADIFY_LICENSE_UNAVAILABLE'});
+    await assert.rejects(Threadify.connect(`http://127.0.0.1:${server.address().port}`,'key','test'), {status:503,code:'THREADIFY_LICENSE_UNAVAILABLE'});
   } finally {await new Promise(resolve => server.close(resolve));}
 });

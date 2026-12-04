@@ -13,10 +13,8 @@ npm install @threadify/sdk
 ```javascript
 import { Threadify } from '@threadify/sdk';
 
-// Connect with your API key
-const connection = await Threadify.connect('your-api-key', 'my-service', {
-  engineUrl: 'https://threadify.example.com'
-});
+// Connect to your Engine with your API key
+const connection = await Threadify.connect('https://threadify.example.com', 'your-api-key', 'my-service');
 
 // Start tracking a workflow
 const thread = await connection.thread('order:ORD-12345', { label: 'Order checkout' });
@@ -33,11 +31,10 @@ await thread.step('payment_processed')
 
 ---
 
-For a self-hosted installation, use the Engine URL from **Settings → Engine**.
-The JavaScript SDK derives its WebSocket and GraphQL paths automatically,
-including any proxy prefix. `Threadify.create({ apiKey, serviceName, engineUrl })`
-uses the same setting. Explicit `url`, `wsUrl` and `graphqlUrl` remain available
-for older installations but cannot be combined with `engineUrl`.
+The Engine URL is the first argument and is required: use the URL from
+**Settings → Engine**. The SDK derives its WebSocket and GraphQL paths
+automatically, including any proxy prefix. `Threadify.create({ engineUrl, apiKey, serviceName })`
+takes the same URL.
 
 ## Create or resume by thread key
 
@@ -147,7 +144,7 @@ There are two ways to join an existing thread:
 ### Track a Simple Workflow
 
 ```javascript
-const connection = await Threadify.connect('your-api-key');
+const connection = await Threadify.connect('https://threadify.example.com', 'your-api-key');
 const thread = await connection.thread('order:ORD-123');
 
 // Each step is automatically validated and tracked
@@ -481,7 +478,7 @@ const filtered = await step.history({ limit: 10, activityType: 'step_recorded', 
 ```javascript
 import { Threadify } from 'threadify-sdk';
 
-const connection = await Threadify.connect('api-key', 'audit-service');
+const connection = await Threadify.connect('https://threadify.example.com', 'api-key', 'audit-service');
 
 // Get complete thread picture in one query
 const thread = await connection.getThread('thread-uuid');
@@ -697,7 +694,7 @@ import { trace } from '@opentelemetry/api';
 import { BasicTracerProvider, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { Threadify } from '@threadify/sdk';
 
-const connection = await Threadify.connect('api-key', 'checkout-service');
+const connection = await Threadify.connect('https://threadify.example.com', 'api-key', 'checkout-service');
 
 // Create exporter
 const exporter = connection.createSpanExporter({ refs: ['order.id'] });

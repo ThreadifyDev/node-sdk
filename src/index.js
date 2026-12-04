@@ -3,14 +3,10 @@ import { Connection, ThreadInstance, connectionClosedError } from './Thread.js';
 import { Notification } from './Notification.js';
 import { DataRetriever } from './DataRetriever.js';
 import { ThreadifySpanExporter } from './OtelSpanExporter.js';
-import { connectionEndpoints } from './Endpoints.js';
+import { engineEndpoints } from './Endpoints.js';
 
 /**
  * @typedef {Object} ThreadifyConnectOptions
- * @property {string} [engineUrl] - Engine base URL; the SDK derives WebSocket and GraphQL paths.
- * @property {string} [url] - WebSocket URL (default: ws://localhost:8081/threads)
- * @property {string} [wsUrl] - WebSocket URL (alias for url)
- * @property {string} [graphqlUrl] - GraphQL URL (default: derived from wsUrl)
  * @property {boolean} [debug=false] - Enable debug logging
  * @property {number} [maxInFlight=10] - Maximum number of unACKed notifications (1-100)
  */
@@ -20,12 +16,11 @@ import { connectionEndpoints } from './Endpoints.js';
  * @example
  * import { Threadify } from '@threadify/sdk';
  * 
- * // Basic connection
- * const connection = await Threadify.connect('api-key', 'my-service');
- * 
- * // Self-hosted Engine
- * const connection = await Threadify.connect('api-key', 'my-service', {
- *   engineUrl: 'https://threadify.example.com',
+ * // Connect to your Engine; the SDK derives its WebSocket and GraphQL paths.
+ * const connection = await Threadify.connect('https://threadify.example.com', 'api-key', 'my-service');
+ *
+ * // With options
+ * const connection = await Threadify.connect('https://threadify.example.com', 'api-key', 'my-service', {
  *   debug: true
  * });
  */
@@ -39,20 +34,24 @@ export class Threadify {
 
   /**
    * Connect to Threadify Engine
+   * @param {string} engineUrl - Your Engine's base URL, e.g. https://threadify.example.com
    * @param {string} apiKey - Your API key
    * @param {string} [serviceName] - Optional service name for identification
    * @param {ThreadifyConnectOptions} [options={}] - Connection options
    * @returns {Promise<import('./Thread.js').Connection>} Connected Connection instance
-   * @throws {Error} When API key is invalid or missing
+   * @throws {Error} When the Engine URL or API key is invalid or missing
    * @example
-   * const connection = await Threadify.connect('your-api-key', 'payment-service', {
-   *   debug: true,
-   *   engineUrl: 'https://threadify.example.com'
+   * const connection = await Threadify.connect('https://threadify.example.com', 'your-api-key', 'payment-service', {
+   *   debug: true
    * });
    */
-  static async connect(apiKey, serviceName = null, options = {}) {
+  static async connect(engineUrl, apiKey, serviceName = null, options = {}) {
+    const { wsUrl, graphqlUrl } = engineEndpoints(engineUrl);
     if (!apiKey || typeof apiKey !== 'string') {
       throw new Error('API key is required and must be a string');
+    }
+    if (options && ['engineUrl', 'url', 'wsUrl', 'graphqlUrl'].some(key => options[key] !== undefined)) {
+      throw new Error('Pass the Engine URL as the first argument to connect(); url, wsUrl and graphqlUrl options were removed');
     }
 
     const {
@@ -65,12 +64,10 @@ export class Threadify {
       throw new Error('maxInFlight must be between 1 and 100');
     }
 
-    const { wsUrl, graphqlUrl: derivedGraphqlUrl } = connectionEndpoints(options);
-
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(wsUrl);
       // Initialize Connection with GraphQL URL, debug flag, and maxInFlight
-      const connection = new Connection(ws, apiKey, serviceName, derivedGraphqlUrl, debug, maxInFlight);
+      const connection = new Connection(ws, apiKey, serviceName, graphqlUrl, debug, maxInFlight);
 
       let settled = false;
       let timeout;
@@ -155,22 +152,19 @@ export class Threadify {
   /**
    * Create a new Threadify instance with custom configuration
    * @param {Object} config - Configuration object
+   * @param {string} config.engineUrl - Your Engine's base URL (required)
    * @param {string} config.apiKey - Your API key
-   * @param {string} config.engineUrl - Engine base URL
-   * @param {string} config.url - WebSocket URL
-   * @param {string} config.wsUrl - WebSocket URL (alias for url)
-   * @param {string} config.graphqlUrl - GraphQL URL
-   * @param {string} config.serviceName - Service name
+   * @param {string} [config.serviceName] - Service name
+   * @param {boolean} [config.debug] - Enable debug logging
+   * @param {number} [config.maxInFlight] - Maximum unACKed notifications
    * @returns {Object} - Threadify instance with connect method
    */
   static create(config) {
     return {
       connect: (serviceName = config.serviceName) => {
-        return Threadify.connect(config.apiKey, serviceName, {
-          engineUrl: config.engineUrl,
-          url: config.url,
-          wsUrl: config.wsUrl,
-          graphqlUrl: config.graphqlUrl
+        return Threadify.connect(config.engineUrl, config.apiKey, serviceName, {
+          debug: config.debug,
+          maxInFlight: config.maxInFlight
         });
       }
     };

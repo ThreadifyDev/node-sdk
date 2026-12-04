@@ -5,6 +5,7 @@ import { Threadify } from '../../src/index.js';
 // Configuration
 // You can pass the API key as an environment variable: THREADIFY_API_KEY=your_key node index.mjs
 const API_KEY = process.env.THREADIFY_API_KEY || 'your-api-key-here';
+const ENGINE_URL = process.env.THREADIFY_ENGINE_URL || 'http://localhost:8081';
 const SERVICE_NAME = 'otel-demo-service';
 
 async function main() {
@@ -13,8 +14,7 @@ async function main() {
   // 1. Establish Threadify Connection
   let connection;
   try {
-    connection = await Threadify.connect(API_KEY, SERVICE_NAME, {
-      wsUrl: 'ws://localhost:8081/threads', // Using local backend
+    connection = await Threadify.connect(ENGINE_URL, API_KEY, SERVICE_NAME, {
       debug: true
     });
     console.log('✅ Connected successfully!');

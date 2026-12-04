@@ -31,7 +31,9 @@ for (const [format, SDK] of [['ESM', Threadify], ['CommonJS', commonjs.Threadify
       await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
       try {
         const engineUrl = `http://127.0.0.1:${server.address().port}${prefix}/`;
-        const connection = await SDK.create({ apiKey: 'test-key', serviceName: 'engine-url-test', engineUrl }).connect();
+        const connection = format === 'ESM'
+          ? await SDK.connect(engineUrl, 'test-key', 'engine-url-test')
+          : await SDK.create({ engineUrl, apiKey: 'test-key', serviceName: 'engine-url-test' }).connect();
         const thread = await connection.getThread('thread-test');
         assert.equal(thread.id, 'thread-test');
         assert.equal(calls[0].path, prefix + '/threads');
@@ -48,12 +50,15 @@ for (const [format, SDK] of [['ESM', Threadify], ['CommonJS', commonjs.Threadify
       }
     });
   }
-  test(`${format}: invalid and ambiguous addresses fail before connecting`, async () => {
-    for (const engineUrl of ['', null, 123, 'engine.test', 'ws://engine.test', 'https://user:password@engine.test', 'https://engine.test?key=secret', 'https://engine.test#path']) {
-      await assert.rejects(SDK.connect('key', 'test', { engineUrl }), /engineUrl/);
+  test(`${format}: a missing or invalid Engine URL fails before connecting`, async () => {
+    for (const engineUrl of [undefined, '', null, 123, 'engine.test', 'ws://engine.test', 'https://user:password@engine.test', 'https://engine.test?key=secret', 'https://engine.test#path']) {
+      await assert.rejects(SDK.connect(engineUrl, 'key', 'test'), /engineUrl/);
     }
-    for (const field of ['url', 'wsUrl', 'graphqlUrl']) {
-      await assert.rejects(SDK.connect('key', 'test', { engineUrl: 'https://engine.test', [field]: 'https://other.test' }), /on its own/);
+    await assert.rejects(SDK.create({ apiKey: 'key' }).connect(), /engineUrl is required/);
+    // The old signature, connect(apiKey, serviceName), is caught rather than dialled.
+    await assert.rejects(SDK.connect('tf_live_key', 'test'), /engineUrl/);
+    for (const field of ['engineUrl', 'url', 'wsUrl', 'graphqlUrl']) {
+      await assert.rejects(SDK.connect('https://engine.test', 'key', 'test', { [field]: 'https://other.test' }), /first argument/);
     }
   });
 }

@@ -3,9 +3,9 @@ import { Threadify } from '../src/index.js';
 
 export async function queryThread(threadId) {
   const client = Threadify.create({
+    engineUrl: process.env.THREADIFY_ENGINE_URL || 'https://threadify.example.com',
     apiKey: process.env.THREADIFY_API_KEY,
-    serviceName: 'my-service',
-    engineUrl: process.env.THREADIFY_ENGINE_URL || 'https://threadify.example.com'
+    serviceName: 'my-service'
   });
   const connection = await client.connect();
   try {

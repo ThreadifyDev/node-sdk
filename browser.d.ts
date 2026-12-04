@@ -7,9 +7,7 @@ export interface BrowserGrant {
 }
 
 export interface BrowserConnectOptions {
-  engineUrl?: string;
-  wsUrl?: string;
-  /** Same-origin application proxy for archived GraphQL reads. */
+  /** Same-origin application proxy for archived GraphQL reads (the browser never holds the service key). */
   graphqlUrl?: string;
   serviceName?: string;
   debug?: boolean;
@@ -17,7 +15,8 @@ export interface BrowserConnectOptions {
 }
 
 export class ThreadifyBrowser {
-  static connect(options: BrowserConnectOptions): Promise<Connection>;
+  /** @param engineUrl - Your Engine's base URL, e.g. https://threadify.example.com */
+  static connect(engineUrl: string, options: BrowserConnectOptions): Promise<Connection>;
   static autoCapture(options: BrowserAutoCaptureOptions): BrowserAutoCapture;
 }
 

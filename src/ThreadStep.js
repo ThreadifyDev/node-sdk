@@ -7,14 +7,6 @@ import { request, waitOptions, checkedValidation } from './Wait.js';
  *   .addContext({ orderId: 'ORD-12345' })
  *   .success();
  */
-let privateContextWarned = false;
-function warnPrivateContextDeprecated() {
-  if (privateContextWarned) return;
-  privateContextWarned = true;
-  console.warn('[threadify] addContext(data, true) is deprecated: Threadify has no private context. ' +
-    'The values are stored as normal context and are visible to anyone who can read the thread.');
-}
-
 export class ThreadStep {
   constructor(stepName, thread, serviceName = null) {
     this.stepName = stepName;
@@ -78,15 +70,16 @@ export class ThreadStep {
   /**
    * Add context data to this step
    * @param {Object} contextData - Key-value pairs to add to step context
-   * @param {boolean} [isPrivate] - Deprecated and ignored. Threadify has no private
-   *   context: every value is stored and visible like any other context field.
    * @returns {ThreadStep} - Returns this for method chaining
    */
-  addContext(contextData, isPrivate = false) {
+  addContext(contextData, ...rest) {
     if (typeof contextData !== 'object' || contextData === null) {
       throw new Error('Context data must be an object');
     }
-    if (isPrivate) warnPrivateContextDeprecated();
+    // The old private flag is gone; fail loudly rather than let callers think values are hidden.
+    if (rest.length > 0) {
+      throw new Error('addContext takes one argument: Threadify has no private context, so the second argument was removed');
+    }
 
     // Convert all values to strings as expected by server schema
     const stringifiedContext = {};

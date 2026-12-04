@@ -39,8 +39,7 @@ test('browser entry uses a scoped grant and native WebSocket', async () => {
   const previous = globalThis.WebSocket;
   globalThis.WebSocket = FakeWebSocket;
   try {
-    const connection = await ThreadifyBrowser.connect({
-      engineUrl: 'http://localhost:8081',
+    const connection = await ThreadifyBrowser.connect('http://localhost:8081', {
       getAccessToken: () => ({ token: 'tfb_test', expires_at: new Date(Date.now() + 300000).toISOString() })
     });
     const socket = FakeWebSocket.instances.at(-1);
@@ -63,8 +62,7 @@ test('browser entry renews a grant before expiry', async () => {
   globalThis.WebSocket = FakeWebSocket;
   let issued = 0;
   try {
-    const connection = await ThreadifyBrowser.connect({
-      engineUrl: 'http://localhost:8081',
+    const connection = await ThreadifyBrowser.connect('http://localhost:8081', {
       getAccessToken: () => ({ token: `tfb_${++issued}`, expires_at: new Date(Date.now() + 2000).toISOString() })
     });
     const socket = FakeWebSocket.instances.at(-1);
@@ -74,4 +72,10 @@ test('browser entry renews a grant before expiry', async () => {
   } finally {
     globalThis.WebSocket = previous;
   }
+});
+
+test('browser entry needs the Engine URL as its first argument', async () => {
+  const getAccessToken = () => ({ token: 'tfb_test', expires_at: new Date(Date.now() + 300000).toISOString() });
+  await assert.rejects(ThreadifyBrowser.connect({ engineUrl: 'http://localhost:8081', getAccessToken }), /engineUrl/);
+  await assert.rejects(ThreadifyBrowser.connect('http://localhost:8081', { wsUrl: 'ws://localhost:8081/threads', getAccessToken }), /first argument/);
 });

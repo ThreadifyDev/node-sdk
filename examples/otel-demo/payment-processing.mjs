@@ -154,11 +154,12 @@ async function sendNotification(tracer, customerId) {
 // Standalone execution
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const API_KEY = process.env.THREADIFY_API_KEY || 'your-api-key-here';
+  const ENGINE_URL = process.env.THREADIFY_ENGINE_URL || 'http://localhost:8081';
   
   (async () => {
     let connection;
     try {
-      connection = await Threadify.connect(API_KEY, 'payment-gateway');
+      connection = await Threadify.connect(ENGINE_URL, API_KEY, 'payment-gateway');
     } catch (err) {
       console.error('❌ Failed to connect to Threadify:', err.message);
       process.exit(1);

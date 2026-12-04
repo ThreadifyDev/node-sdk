@@ -66,8 +66,7 @@
     document.querySelector('#evidence-component').hidden = false;
   }
 
-  const connection = await ThreadifyBrowser.connect({
-    engineUrl,
+  const connection = await ThreadifyBrowser.connect(engineUrl, {
     serviceName: 'browser_sample',
     getAccessToken: async () => {
       const response = await fetch('/api/browser-token', {

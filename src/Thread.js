@@ -65,7 +65,7 @@ export class Connection {
   _getDataRetriever() {
     if (!this._dataRetriever) {
       if (!this.graphqlUrl) {
-        throw new Error('GraphQL URL not configured. Pass graphqlUrl to Threadify.connect() or use wsUrl for auto-derivation.');
+        throw new Error('GraphQL URL not configured. In the browser, pass graphqlUrl (your same-origin proxy) to ThreadifyBrowser.connect().');
       }
 
       this._dataRetriever = new DataRetriever(this.graphqlUrl, this.apiKey);

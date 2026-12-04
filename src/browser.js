@@ -1,7 +1,7 @@
 import { Connection, ThreadInstance, connectionClosedError } from './Thread.js';
 import { Notification } from './Notification.js';
 import { ThreadifySpanExporter } from './OtelSpanExporter.js';
-import { connectionEndpoints } from './Endpoints.js';
+import { engineEndpoints } from './Endpoints.js';
 import { request } from './Wait.js';
 import { BrowserAutoCapture } from './BrowserAutoCapture.js';
 
@@ -67,14 +67,22 @@ function scheduleRenewal(connection, getAccessToken, expiry) {
 export class ThreadifyBrowser {
   static autoCapture(options) { return new BrowserAutoCapture(options); }
 
-  static async connect({ engineUrl, wsUrl, graphqlUrl, getAccessToken, serviceName = null, debug = false } = {}) {
+  /**
+   * @param {string} engineUrl - Your Engine's base URL, e.g. https://threadify.example.com
+   * @param {object} options - getAccessToken (required), serviceName, debug, and graphqlUrl:
+   *   your app's same-origin GraphQL proxy for archived reads (the browser never holds the service key).
+   */
+  static async connect(engineUrl, { getAccessToken, graphqlUrl, serviceName = null, debug = false, ...rest } = {}) {
+    if (rest.engineUrl !== undefined || rest.wsUrl !== undefined) {
+      throw new Error('Pass the Engine URL as the first argument to ThreadifyBrowser.connect(); engineUrl and wsUrl options were removed');
+    }
+    const { wsUrl: socketURL } = engineEndpoints(engineUrl);
     if (typeof WebSocket !== 'function') throw new Error('A browser WebSocket implementation is required');
     if (typeof getAccessToken !== 'function') throw new TypeError('getAccessToken is required');
     const grant = validGrant(await getAccessToken());
     if (graphqlUrl && globalThis.location && new URL(graphqlUrl, globalThis.location.href).origin !== globalThis.location.origin) {
       throw new Error('graphqlUrl must be a same-origin application endpoint');
     }
-    const { wsUrl: socketURL } = connectionEndpoints({ engineUrl, wsUrl });
     if (!/^wss:/.test(socketURL) && !/^ws:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/)/.test(socketURL)) {
       throw new Error('Browser connections require WSS outside loopback development');
     }

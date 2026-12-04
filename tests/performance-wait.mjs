@@ -46,7 +46,7 @@ Rule: Finish
 `;
 const created = await fetch(url+'/v1/contracts', {method:'POST',headers:{Origin:url,Cookie:cookies.join('; '),'X-Threadify-CSRF':csrf,'Content-Type':'text/plain'},body:source});
 assert.equal(created.status,200,await created.text());
-const connection = await Threadify.connect(key,'processor',{wsUrl:url.replace('http','ws')+'/threads'});
+const connection = await Threadify.connect(url,key,'processor');
 const counts = {};
 const send = connection.ws.send.bind(connection.ws);
 connection.ws.send = (data,...args) => {const q=JSON.parse(data);counts[q.action]=(counts[q.action]||0)+1;return send(data,...args);};

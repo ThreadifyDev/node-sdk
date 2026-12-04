@@ -5,7 +5,7 @@ import {performance} from 'node:perf_hooks';
 import {Threadify} from '../src/index.js';
 
 const [url,key,contract]=process.argv.slice(2);
-const connection=await Threadify.connect(key,'processor',{wsUrl:url.replace('http','ws')+'/threads'});
+const connection=await Threadify.connect(url,key,'processor');
 const timings=[];
 const sent=[];
 const originalSend=connection.ws.send.bind(connection.ws);

@@ -14,14 +14,6 @@ export interface ThreadRefQueryOptions {
 }
 
 export interface ThreadifyConnectOptions {
-  /** Engine base URL. The SDK derives transport paths, including reverse-proxy prefixes. */
-  engineUrl?: string;
-  /** WebSocket URL (default: ws://localhost:8081/threads) */
-  url?: string;
-  /** WebSocket URL (alias for url) */
-  wsUrl?: string;
-  /** GraphQL URL (default: derived from wsUrl) */
-  graphqlUrl?: string;
   /** Enable debug logging (default: false) */
   debug?: boolean;
   /** How many notifications may await acknowledgement at once, 1-100 (default: 10) */
@@ -268,13 +260,9 @@ export class ThreadStep {
   /**
    * Add context data to this step
    * @param contextData - Key-value pairs to add to step context
-   * @param isPrivate - Deprecated and ignored. Threadify has no private context;
-   *   values are stored and visible like any other context field.
    * @returns This ThreadStep instance for chaining
    */
   addContext(contextData: StepContext): ThreadStep;
-  /** @deprecated Threadify has no private context. The flag is ignored; use addContext(data). */
-  addContext(contextData: StepContext, isPrivate: boolean): ThreadStep;
 
   /**
    * Add a sub-step to be sent when this step completes
@@ -611,12 +599,14 @@ export class Threadify {
 
   /**
    * Connect to Threadify Engine
+   * @param engineUrl - Your Engine's base URL, e.g. https://threadify.example.com.
+   *   The SDK derives its WebSocket and GraphQL paths, including reverse-proxy prefixes.
    * @param apiKey - Your API key
    * @param serviceName - Optional service name for identification
    * @param options - Connection options
    * @returns Promise resolving to Connection instance
    */
-  static connect(apiKey: string, serviceName?: string, options?: ThreadifyConnectOptions): Promise<Connection>;
+  static connect(engineUrl: string, apiKey: string, serviceName?: string, options?: ThreadifyConnectOptions): Promise<Connection>;
 
   /**
    * Create a Threadify instance with configuration
@@ -624,14 +614,14 @@ export class Threadify {
    * @returns Configured Threadify instance
    */
   static create(config: {
-    engineUrl?: string;
+    /** Your Engine's base URL, e.g. https://threadify.example.com */
+    engineUrl: string;
     apiKey: string;
     serviceName?: string;
-    wsUrl?: string;
-    graphqlUrl?: string;
     debug?: boolean;
+    maxInFlight?: number;
   }): {
-    connect(): Promise<Connection>;
+    connect(serviceName?: string): Promise<Connection>;
   };
 }
 

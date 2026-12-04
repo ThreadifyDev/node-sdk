@@ -7,11 +7,11 @@ import { Threadify } from '../src/index.js';
 
 async function main() {
   // Configuration
-  const WS_URL = 'ws://localhost:8081/threads';
+  const ENGINE_URL = process.env.THREADIFY_ENGINE_URL || 'http://localhost:8081';
   const API_KEY = 'your-api-key-here';
 
   // Create connection (DataRetriever methods are now available directly on connection)
-  const connection = await Threadify.connect(API_KEY, 'data-retriever-service', { url: WS_URL });
+  const connection = await Threadify.connect(ENGINE_URL, API_KEY, 'data-retriever-service');
 
   console.log('=== SDK Data Retriever Examples ===\n');
 

@@ -16,9 +16,9 @@ import { Threadify } from '@threadify/sdk';
 async function runCheckout(customerId, orderId) {
   // 1. Connect to Threadify
   const connection = await Threadify.connect(
+    process.env.THREADIFY_ENGINE_URL || 'http://localhost:8081',
     process.env.THREADIFY_API_KEY,
-    'checkout-service',
-    { engineUrl: process.env.THREADIFY_ENGINE_URL || 'http://localhost:8081' }
+    'checkout-service'
   );
 
   // 2. Create or resume the checkout using the application order ID.
