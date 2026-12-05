@@ -1,4 +1,4 @@
-import { request, waitForDecision, waitError, invocationID } from './Wait.js';
+import { request, waitForDecision, waitError, invocationID, waitOptions, checkedValidation } from './Wait.js';
 import { ThreadStep } from './ThreadStep.js';
 import { Notification } from './Notification.js';
 import { DataRetriever, ArchivedThread, ArchivedStep } from './DataRetriever.js';
@@ -175,6 +175,127 @@ export class Connection {
     return thread;
   }
 
+  /**
+   * Record one step on the thread named by threadKey. The Engine creates or
+   * resumes the thread and records the step in a single message, so a thread
+   * can never be left without the step that caused it (for example when the
+   * process closes between thread() and step()).
+   *
+   * @param {string} threadKey - Application-owned thread key
+   * @param {string} stepName - Step name
+   * @param {Object} [options]
+   * @param {'success'|'failed'|'error'} [options.status='success']
+   * @param {Object} [options.context] - Step context (values sent as strings)
+   * @param {string|Object} [options.message] - Message or data, as for step.success()
+   * @param {string} [options.idempotencyKey] - Defaults to the step name + context hash
+   * @param {string} [options.serviceName] - Defaults to the connection's service name
+   * @param {Object} [options.thread] - Creation defaults: label, contract, role, refs, tags
+   * @param {boolean} [options.waitFor] - Wait for validation, as for step.success()
+   * @param {number} [options.timeout] - Response deadline in ms (default 10000)
+   * @param {AbortSignal} [options.signal]
+   * @returns {Promise<Object>} Step result, including the resolved threadId
+   */
+  async record(threadKey, stepName, options = {}) {
+    if (typeof threadKey !== 'string' || !threadKey.trim()) {
+      throw new TypeError('threadKey must be a non-empty string');
+    }
+    threadKey = threadKey.trim();
+    if (new TextEncoder().encode(threadKey).length > 1024) {
+      throw new TypeError('threadKey exceeds 1024 bytes');
+    }
+    if (typeof stepName !== 'string' || !stepName.trim()) {
+      throw new TypeError('stepName must be a non-empty string');
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('record options must be an object');
+    }
+    const allowedOptions = new Set(['status', 'context', 'message', 'idempotencyKey', 'serviceName', 'thread', 'waitFor', 'timeout', 'signal']);
+    for (const name of Object.keys(options)) {
+      if (!allowedOptions.has(name)) throw new TypeError(`Unknown record option: ${name}`);
+    }
+    const status = options.status ?? 'success';
+    if (!['success', 'failed', 'error'].includes(status)) {
+      throw new TypeError("status must be 'success', 'failed' or 'error'");
+    }
+    const threadOptions = options.thread ?? {};
+    if (!threadOptions || typeof threadOptions !== 'object' || Array.isArray(threadOptions)) {
+      throw new TypeError('thread options must be an object');
+    }
+    const allowedThread = new Set(['label', 'contract', 'role', 'refs', 'tags']);
+    for (const name of Object.keys(threadOptions)) {
+      if (!allowedThread.has(name)) throw new TypeError(`Unknown thread option: ${name}`);
+    }
+    for (const name of ['label', 'contract', 'role']) {
+      if (threadOptions[name] !== undefined && (typeof threadOptions[name] !== 'string' || !threadOptions[name].trim())) {
+        throw new TypeError(`${name} must be a non-empty string when supplied`);
+      }
+    }
+    if (threadOptions.refs !== undefined && (!threadOptions.refs || typeof threadOptions.refs !== 'object' || Array.isArray(threadOptions.refs) ||
+        Object.entries(threadOptions.refs).some(([key, value]) => !key.trim() || typeof value !== 'string'))) {
+      throw new TypeError('refs must be an object with string values');
+    }
+    if (threadOptions.tags !== undefined && (!Array.isArray(threadOptions.tags) || threadOptions.tags.some(tag => typeof tag !== 'string' || !tag.trim()))) {
+      throw new TypeError('tags must be an array of non-empty strings');
+    }
+    if (this._browserSession) {
+      throw new Error('record() is not available in browser sessions; use thread() then step()');
+    }
+    if (!this.isConnected) throw new Error('Not connected. Call Threadify.connect() first.');
+
+    // Build the event exactly as thread.step(...).success() would.
+    const step = new ThreadStep(stepName.trim(), { threadId: null, connection: this }, options.serviceName || this.serviceName);
+    if (options.context !== undefined) step.addContext(options.context);
+    if (options.idempotencyKey !== undefined) step.idempotencyKey(options.idempotencyKey);
+    step._finalize(status, options.message ?? '');
+    const { threadId: _unused, ...event } = step.event;
+    const thread = {
+      label: threadOptions.label, contractName: threadOptions.contract, role: threadOptions.role,
+      refs: threadOptions.refs, tags: threadOptions.tags,
+    };
+    const hasThreadOptions = Object.values(thread).some(value => value !== undefined);
+    const timing = { timeout: options.timeout, signal: options.signal };
+    const message = {
+      ...event,
+      threadKey,
+      ...(hasThreadOptions ? { thread } : {}),
+      ...(options.waitFor ? { waitFor: true, timeoutMs: Math.ceil(waitOptions(timing).timeout) } : {}),
+    };
+
+    let acknowledgement;
+    try {
+      acknowledgement = await request(this, message, timing);
+    } catch (error) {
+      error.idempotencyKey ??= event.idempotencyKey;
+      error.threadKey ??= threadKey;
+      if (error.isDuplicate && !options.waitFor) {
+        return {
+          stepName: event.stepName, threadId: error.response?.threadId ?? null, threadKey, status,
+          idempotencyKey: event.idempotencyKey, timestamp: event.finishedAt || event.startedAt, duplicate: true,
+        };
+      }
+      if (error.response?.message === 'Thread ID is required') {
+        error.message = 'This Engine does not accept threadKey on steps; upgrade the Engine or use thread() then step()';
+      }
+      throw error;
+    }
+    let validation;
+    if (options.waitFor) {
+      if (!acknowledgement.stepId) throw new Error('Engine did not return a step event ID');
+      try { validation = checkedValidation(acknowledgement.validation, acknowledgement.stepId); }
+      catch (error) { error.stepId = acknowledgement.stepId; throw error; }
+    }
+    return {
+      stepId: acknowledgement.stepId,
+      ...(validation ? { validation } : {}),
+      stepName: event.stepName,
+      threadId: acknowledgement.threadId,
+      threadKey,
+      status,
+      idempotencyKey: event.idempotencyKey,
+      timestamp: event.finishedAt || event.startedAt,
+    };
+  }
+
 
   /**
    * Start a new thread (returns a ThreadInstance)
@@ -340,23 +461,72 @@ export class Connection {
   /**
    * Close the thread connection
    */
-  async close() {
+  async close(options = {}) {
     if (this.ws.readyState === 3) return;
+    const timeout = options?.timeout ?? 5000;
+    if (!Number.isFinite(timeout) || timeout < 0) {
+      throw new TypeError('close timeout must be a non-negative number of milliseconds');
+    }
+    // Let requests already sent (thread(), step reports, waits) get their
+    // replies before asking the Engine to close, bounded by the timeout.
+    await this._drainPending(timeout);
+    if (this.ws.readyState !== 1) {
+      this.isConnected = false;
+      if (this.ws.readyState !== 3) this.ws.close();
+      return;
+    }
     return new Promise((resolve) => {
       const message = { action: 'closeConnection' };
+      let timer;
+      const finish = () => {
+        clearTimeout(timer);
+        this.isConnected = false;
+        if (this.ws.readyState !== 3) this.ws.close();
+        resolve();
+      };
 
       const responseHandler = (data) => {
         if (data.action === 'closeConnection') {
-          this.isConnected = false;
-          this.ws.close(); // Close WebSocket immediately after receiving response
-          resolve();
+          finish(); // Close WebSocket immediately after receiving response
           return true;
         }
         return false;
       };
 
-      this._onceResponse(responseHandler, resolve);
-      this._send(message);
+      // An Engine that never answers must not hold shutdown open.
+      timer = setTimeout(() => {
+        const i = this._pendingResponseHandlers.indexOf(responseHandler);
+        if (i >= 0) this._pendingResponseHandlers.splice(i, 1);
+        finish();
+      }, Math.max(timeout, 1000));
+      timer.unref?.();
+      this._onceResponse(responseHandler, finish);
+      try {
+        this._send(message);
+      } catch {
+        finish();
+      }
+    });
+  }
+
+  /**
+   * Resolve once no request is awaiting a reply, or when the timeout passes.
+   * Polling runs on timers, so promise continuations that send follow-up
+   * messages (for example a step after its thread() reply) are seen too.
+   * @private
+   */
+  _drainPending(timeout) {
+    const deadline = Date.now() + timeout;
+    return new Promise((resolve) => {
+      const check = () => {
+        if (this._pendingResponseHandlers.length === 0 || this.ws.readyState !== 1 || Date.now() >= deadline) {
+          resolve();
+          return;
+        }
+        setTimeout(check, 10);
+      };
+      // Start after the current turn so continuations already queued can send.
+      setTimeout(check, 0);
     });
   }
 

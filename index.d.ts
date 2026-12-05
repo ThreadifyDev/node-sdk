@@ -97,6 +97,41 @@ export interface ThreadCreationOptions {
   tags?: string[];
 }
 
+/** Creation defaults for record(); resuming keeps the thread's stored metadata. */
+export interface RecordThreadOptions {
+  label?: string;
+  /** Used only at creation; a conflicting contract on resume is rejected. */
+  contract?: string;
+  role?: string;
+  refs?: ThreadRefs;
+  tags?: string[];
+}
+
+export interface RecordOptions extends ReportOptions {
+  /** Default 'success'. */
+  status?: StepStatus;
+  /** Step context; values are sent as strings. */
+  context?: StepContext;
+  /** Message or data, as for step.success(). */
+  message?: string | StepContext;
+  /** Defaults to a hash of the step name and context. */
+  idempotencyKey?: string;
+  /** Defaults to the connection's service name. */
+  serviceName?: string;
+  thread?: RecordThreadOptions;
+}
+
+export interface RecordResult extends Omit<StepResult, 'threadId'> {
+  /** The resolved thread; null only for a duplicate from an Engine that does not report it. */
+  threadId: string | null;
+  threadKey: string;
+}
+
+export interface CloseOptions {
+  /** Most time to wait for requests already sent before closing, in ms (default 5000). */
+  timeout?: number;
+}
+
 export interface ArchivedThreadData {
   id: string;
   contractId: string;
@@ -450,6 +485,13 @@ export class Connection {
   thread(threadKey: string, options?: ThreadCreationOptions): Promise<ThreadInstance>;
 
   /**
+   * Create or resume the thread for threadKey and record one step on it, in a
+   * single message. Use this when nothing else needs the thread handle: no
+   * thread can be left without its step if the process closes mid-way.
+   */
+  record(threadKey: string, stepName: string, options?: RecordOptions): Promise<RecordResult>;
+
+  /**
    * Start a new thread
    * @deprecated Use thread(threadKey, options) to create or resume.
    * @param label - Optional label for the thread
@@ -543,9 +585,10 @@ export class Connection {
   unsubscribe(event: string, stepIdentifier?: string): Connection;
 
   /**
-   * Close the WebSocket connection
+   * Close the WebSocket connection. Requests already sent get up to
+   * `timeout` ms (default 5000) to receive their replies first.
    */
-  close(): Promise<void>;
+  close(options?: CloseOptions): Promise<void>;
 
   /**
    * Create an OpenTelemetry SpanExporter connected to this thread instance

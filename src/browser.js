@@ -90,6 +90,8 @@ export class ThreadifyBrowser {
       const ws = new BrowserSocket(socketURL);
       // Archived reads require a same-origin application GraphQL proxy.
       const connection = new Connection(ws, null, serviceName, graphqlUrl || null, debug);
+      // Browser grants are scoped to thread IDs, so key-addressed steps are server-only.
+      connection._browserSession = true;
       let settled = false;
       const timeout = setTimeout(() => fail(new Error('Connection timeout')), 10000);
       const fail = error => {

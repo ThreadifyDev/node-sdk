@@ -138,38 +138,7 @@ export class ThreadStep {
       if (!this.manualIdempotencyKey) this.manualIdempotencyKey = grant.invocationId;
       this.thread.invocationGrants.delete(this.stepName);
     }
-    // Set final state if not already set manually (e.g. by OTel exporter)
-    if (!this.event.finishedAt) {
-      this.event.finishedAt = new Date().toISOString();
-    }
-    this.event.status = status;
-    
-    // Handle messageOrData - can be string or object
-    if (typeof messageOrData === 'string') {
-      // If string, add as message field in threadify_metadata
-      if (messageOrData) {
-        if (!this.event.threadify_metadata) {
-          this.event.threadify_metadata = {};
-        }
-        this.event.threadify_metadata.message = messageOrData;
-      }
-    } else if (typeof messageOrData === 'object' && messageOrData !== null) {
-      // If object, add to threadify_metadata (keep separate from context)
-      if (Object.keys(messageOrData).length > 0) {
-        if (!this.event.threadify_metadata) {
-          this.event.threadify_metadata = {};
-        }
-        Object.assign(this.event.threadify_metadata, messageOrData);
-      }
-    }
-    
-    // Add sub-steps as array if any were recorded
-    if (this.subSteps.length > 0) {
-      this.event.subSteps = this.subSteps;
-    }
-    
-    // Generate and add idempotency key
-    this.event.idempotencyKey = this._generateIdempotencyKey();
+    this._finalize(status, messageOrData);
     
     // Send the complete event to server
     let acknowledgement;
@@ -215,6 +184,46 @@ export class ThreadStep {
       idempotencyKey: this.event.idempotencyKey,
       timestamp: this.event.finishedAt || this.event.startedAt
     };
+  }
+
+  /**
+   * Fill in the final status, message/data, sub-steps and idempotency key.
+   * Shared by stop() and Connection.record() so both send the same event.
+   * @private
+   */
+  _finalize(status, messageOrData = '') {
+    // Set final state if not already set manually (e.g. by OTel exporter)
+    if (!this.event.finishedAt) {
+      this.event.finishedAt = new Date().toISOString();
+    }
+    this.event.status = status;
+    
+    // Handle messageOrData - can be string or object
+    if (typeof messageOrData === 'string') {
+      // If string, add as message field in threadify_metadata
+      if (messageOrData) {
+        if (!this.event.threadify_metadata) {
+          this.event.threadify_metadata = {};
+        }
+        this.event.threadify_metadata.message = messageOrData;
+      }
+    } else if (typeof messageOrData === 'object' && messageOrData !== null) {
+      // If object, add to threadify_metadata (keep separate from context)
+      if (Object.keys(messageOrData).length > 0) {
+        if (!this.event.threadify_metadata) {
+          this.event.threadify_metadata = {};
+        }
+        Object.assign(this.event.threadify_metadata, messageOrData);
+      }
+    }
+    
+    // Add sub-steps as array if any were recorded
+    if (this.subSteps.length > 0) {
+      this.event.subSteps = this.subSteps;
+    }
+    
+    // Generate and add idempotency key
+    this.event.idempotencyKey = this._generateIdempotencyKey();
   }
 
   /**

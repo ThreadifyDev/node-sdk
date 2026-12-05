@@ -4,6 +4,23 @@ All notable changes to the Threadify SDK will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `connection.record(threadKey, stepName, options?)` creates or resumes the
+  thread and records the step in one message. Use it when nothing else needs
+  the thread handle: a process that closes or exits mid-report can no longer
+  leave a thread with no step. Options: `status`, `context`, `message`,
+  `idempotencyKey`, `serviceName`, `thread` (`label`, `contract`, `role`,
+  `refs`, `tags`), `waitFor`, `timeout`, `signal`. Needs an Engine that accepts
+  `threadKey` on `recordThreadEvent`; older Engines get a clear error. Not
+  available in browser sessions.
+
+### Fixed
+- `close()` waits for requests already sent (for example a `thread()` call and
+  the step that follows it) before closing, up to `close({ timeout })`
+  milliseconds (default 5000). Previously a close during `thread()` could drop
+  the step that came next.
+- `close()` no longer hangs when the Engine never acknowledges the close.
+
 ## [0.5.0] - 2026-12-04
 
 ### Breaking changes
