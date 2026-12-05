@@ -55,6 +55,7 @@ export function request(connection, message, options = {}) {
       return true;
     };
     timer = setTimeout(() => { cancelRemote(); fail(waitError('THREADIFY_WAIT_TIMEOUT', 'Timed out waiting for Engine response')); }, timeout);
+    timer.unref?.();
     signal?.addEventListener('abort', abort, { once: true });
     connection._onceResponse(handler, fail);
     try { sent = true; connection._send({ ...message, requestId }); } catch (error) { fail(error); }

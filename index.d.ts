@@ -503,13 +503,15 @@ export class Connection {
   start(label: string, options: { serviceName?: string; refs?: ThreadRefs; tags?: string[] }): Promise<ThreadInstance>;
 
   /**
-   * Join an existing thread
-   * @param tokenOrThreadId - Thread token or thread ID
-   * @param role - Role for the thread (required if using thread ID)
+   * Join an existing thread using an invite token (standard across teams and
+   * external parties) or by thread ID (same-team services only).
+   *
+   * @param tokenOrThreadId - Invite token from `inviteParty()` (standard across teams), or a same-team thread ID
+   * @param role - Optional business role for same-team direct `threadId` joins (omitted for invite tokens)
    * @returns Promise resolving to ThreadInstance
    * @remarks
-   * - Token join: accessLevel is read from the invitation token (set via inviteParty)
-   * - Direct join (threadId): accessLevel defaults to participant
+   * - Invite token (recommended / required across teams): `role` and `accessLevel` are read from the invitation token created via `inviteParty()`.
+   * - Direct join (`threadId`, same-team only): `accessLevel` defaults to `participant`. Joining another team's thread by plain `threadId` rejects with an `Error` having `code === 'invite_required'`.
    */
   join(tokenOrThreadId: string, role?: string): Promise<ThreadInstance>;
 

@@ -55,9 +55,12 @@ await resumed.step('tool_call')
 ```
 
 `thread(threadKey, options?)` atomically creates or resumes a thread within the
-authenticated company. Keys are trimmed, nonblank strings of at most 1024 UTF-8
-bytes. Concurrent calls resolve to one internal `threadId`; callers do not need
-to store that ID. Normal write permissions still apply.
+authenticated company and caller's team. Keys are scoped **per team** (the
+`Default` team keeps the legacy unscoped derivation; non-default teams derive
+isolated IDs per team, so two different teams using the same key get separate
+threads). Keys are trimmed, nonblank strings of at most 1024 UTF-8 bytes.
+Concurrent calls within the same team resolve to one internal `threadId`;
+callers do not need to store that ID. Normal write permissions still apply.
 
 Options are `label`, `contract`, `refs`, `tags`, `serviceName`, and optional `role`. The stored
 contract and its pinned version are loaded on resume. An omitted contract uses
@@ -125,17 +128,16 @@ steps:
 ### 5. **Joining Threads**
 There are two ways to join an existing thread:
 
-**Token-Based Join (External Parties):**
-- Used when inviting external partners/services outside your organization
-- Requires an invitation token (JWT) created by the thread owner
-- Token contains thread ID, role, permissions, and expiry
-- Secure way to grant temporary access
+**Token-Based Join (Standard — Cross-Team & External Parties):**
+- Standard way to invite another team in your workspace or an external partner onto a thread
+- Uses a signed invitation token (JWT) created via `thread.inviteParty(...)` or Dashboard **Invite a team / party**
+- Token encodes the thread ID, role, access level, and expiry
+- Redeeming the token grants access and attaches the joining service's team to the thread
 
-**Direct Join (Internal Services):**
-- Used by services within the same organization
-- Only requires the thread ID and your role
-- No token needed - authentication via API key
-- Faster and simpler for internal collaboration
+**Direct Join by ID (Same Team Only):**
+- Allowed only for services in a team already on the thread
+- Requires the `threadId` and your contract role (joins as `participant`)
+- Calling `join(threadId, role)` from a different team rejects with an `Error` whose `code` is `'invite_required'` — use an invitation token instead
 
 ---
 
@@ -233,16 +235,24 @@ await thread.step('payment_processed')
 
 ### Join an Existing Thread
 
-Two ways to join depending on whether you're internal or external to the organization.
+Use an invitation token to bring another team or an external party onto a thread. Direct `threadId` joins only work within the same team (`invite_required` across teams).
 
 ```javascript
-// METHOD 1: Token-Based Join (for external partners/services)
-// The thread owner creates an invitation token and shares it with you
-const thread = await connection.join('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...');
+// METHOD 1 (Standard): Token-Based Join (cross-team & external parties)
+// Create an invitation token from the thread (or via Dashboard "Invite a team / party"):
+const invitation = await ownerThread.inviteParty({
+  role: 'logistics',
+  accessLevel: Threadify.FOR_PARTICIPANT, // or FOR_EXTERNAL (default), FOR_OBSERVER
+  expiresIn: '48h',
+});
 
-// METHOD 2: Direct Join (for internal services in same organization)
-// You just need the thread ID and specify your role
-const thread = await connection.join('thread-uuid-123', 'logistics');
+// The invited team or partner connects with its own API key and redeems the token:
+const thread = await connection.join(invitation.token);
+
+// METHOD 2 (Same Team Only): Direct Join by threadId
+// Succeeds only when the caller belongs to a team already on the thread;
+// fails with code: "invite_required" across teams.
+const sameTeamThread = await connection.join('thread-uuid-123', 'logistics');
 
 // Once joined, continue the workflow
 await thread.step('shipment_created')
@@ -251,14 +261,6 @@ await thread.step('shipment_created')
     carrier: 'FedEx'
   })
   .success();
-
-// Creating an invitation token (if you're the thread owner):
-const invitationToken = await thread.inviteParty({
-  role: 'logistics',
-  accessLevel: Threadify.FOR_EXTERNAL,  // default; use FOR_OBSERVER or FOR_PARTICIPANT if needed
-  expiresIn: '48h'
-});
-// Share this token with external partner
 ```
 
 ---

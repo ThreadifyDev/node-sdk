@@ -69,6 +69,73 @@ export class ThreadifySpanExporter {
     // Used to ensure we only create one ThreadInstance per trace
     this.traceThreadMap = new Map();
     this.traceThreadKeys = new Map();
+    this.explicitTargetTraces = new Set();
+    this._explicitTargetTimers = new Map();
+    this._cacheTtlMs = 10 * 60 * 1000;
+  }
+
+  _mergedAttrs(span) {
+    return { ...(span.resource?.attributes || {}), ...(span.attributes || {}) };
+  }
+
+  _trimmedAttr(attrs, key) {
+    const value = attrs[key];
+    if (value === undefined || value === null) return '';
+    return typeof value === 'string' ? value.trim() : String(value).trim();
+  }
+
+  _setTraceThreadKey(traceId, threadKey) {
+    if (this.traceThreadKeys.has(traceId)) return;
+    const entry = { value: threadKey };
+    this.traceThreadKeys.set(traceId, entry);
+    setTimeout(() => {
+      if (this.traceThreadKeys.get(traceId) === entry) {
+        this.traceThreadKeys.delete(traceId);
+      }
+    }, this._cacheTtlMs).unref?.();
+  }
+
+  _markExplicitTargetTrace(traceId) {
+    const prevTimer = this._explicitTargetTimers.get(traceId);
+    if (prevTimer) clearTimeout(prevTimer);
+    this.explicitTargetTraces.add(traceId);
+    const timer = setTimeout(() => {
+      if (this._explicitTargetTimers.get(traceId) === timer) {
+        this._explicitTargetTimers.delete(traceId);
+        this.explicitTargetTraces.delete(traceId);
+      }
+    }, this._cacheTtlMs);
+    timer.unref?.();
+    this._explicitTargetTimers.set(traceId, timer);
+  }
+
+  _clearExplicitTargetTrace(traceId) {
+    const timer = this._explicitTargetTimers.get(traceId);
+    if (timer) clearTimeout(timer);
+    this._explicitTargetTimers.delete(traceId);
+    this.explicitTargetTraces.delete(traceId);
+  }
+
+  _getOrCacheTraceThread(traceId, loader, { explicit = false } = {}) {
+    if (!this.traceThreadMap.has(traceId)) {
+      const threadPromise = Promise.resolve().then(loader);
+      this.traceThreadMap.set(traceId, threadPromise);
+      if (explicit) this._markExplicitTargetTrace(traceId);
+      threadPromise.catch(() => {
+        if (this.traceThreadMap.get(traceId) === threadPromise) {
+          this.traceThreadMap.delete(traceId);
+          if (explicit) this._clearExplicitTargetTrace(traceId);
+        }
+      });
+      setTimeout(() => {
+        if (this.traceThreadMap.get(traceId) === threadPromise) {
+          this.traceThreadMap.delete(traceId);
+        }
+      }, this._cacheTtlMs).unref?.();
+    } else if (explicit) {
+      this._markExplicitTargetTrace(traceId);
+    }
+    return this.traceThreadMap.get(traceId);
   }
 
   /**
@@ -99,9 +166,16 @@ export class ThreadifySpanExporter {
    * @private
    */
   // Explicit internal thread targets preserve their existing behavior.
-  _threadKey(span) {
-    const attrs = { ...(span.resource?.attributes || {}), ...span.attributes };
-    if (attrs['threadify.thread_id']) return null;
+  _threadKey(span, mergedAttrs = null) {
+    const traceId = span.spanContext().traceId;
+    const attrs = mergedAttrs || this._mergedAttrs(span);
+    if (
+      this._trimmedAttr(attrs, 'threadify.thread_token') ||
+      this._trimmedAttr(attrs, 'threadify.thread_id') ||
+      this.explicitTargetTraces.has(traceId)
+    ) {
+      return null;
+    }
     for (const key of ['threadify.thread_key', ...(this.options.useWorkflowRunId ? ['workflow.run_id'] : [])]) {
       const value = attrs[key];
       if (value === undefined) continue;
@@ -111,68 +185,66 @@ export class ThreadifySpanExporter {
       if (ref) return ref;
       if (key === 'threadify.thread_key') throw new TypeError('threadKey must be a non-empty string');
     }
-    return this.traceThreadKeys.get(span.spanContext().traceId) || null;
+    return this.traceThreadKeys.get(traceId)?.value || null;
   }
 
   async _getOrStartThread(span) {
     const traceId = span.spanContext().traceId;
-    const threadKey = this._threadKey(span);
+    const attrs = this._mergedAttrs(span);
+    const threadToken = this._trimmedAttr(attrs, 'threadify.thread_token');
+    const explicitThreadId = this._trimmedAttr(attrs, 'threadify.thread_id');
+
+    if (threadToken) {
+      const thread = await this._getOrCacheTraceThread(traceId, async () => {
+        const joined = await this.connection.join(threadToken);
+        if (explicitThreadId && joined.threadId !== explicitThreadId) {
+          throw new Error('threadify.thread_token conflicts with threadify.thread_id');
+        }
+        return joined;
+      }, { explicit: true });
+      if (explicitThreadId && thread.threadId !== explicitThreadId) {
+        throw new Error('threadify.thread_token conflicts with threadify.thread_id');
+      }
+      return thread;
+    }
+
+    const threadKey = this._threadKey(span, attrs);
     // Resolve every correlated span at the Engine so contract changes cannot hide in a client cache.
     if (threadKey) {
-      const attrs = { ...(span.resource?.attributes || {}), ...span.attributes };
       const options = { label: attrs['threadify.label'] || span.name, serviceName: attrs['threadify.service'] || this.connection.serviceName, refs: { otel_trace_id: traceId } };
       if (attrs['threadify.contract']) options.contract = attrs['threadify.contract'];
       if (attrs['threadify.role']) options.role = attrs['threadify.role'];
       if (attrs['threadify.tags']) options.tags = Array.isArray(attrs['threadify.tags']) ? attrs['threadify.tags'] : [attrs['threadify.tags']];
       const thread = await this.connection.thread(threadKey, options);
-      if (!this.traceThreadKeys.has(traceId)) {
-        this.traceThreadKeys.set(traceId, threadKey);
-        setTimeout(() => this.traceThreadKeys.delete(traceId), 10 * 60 * 1000).unref?.();
-      }
+      this._setTraceThreadKey(traceId, threadKey);
       return thread;
     }
-    
-    if (!this.traceThreadMap.has(traceId)) {
-      // Create a promise that resolves to the thread instance
-      const threadPromise = (async () => {
-        // Look for an existing thread ID if provided via attributes
-        const existingThreadId = span.attributes['threadify.thread_id'] ?? span.resource?.attributes?.['threadify.thread_id'];
-        
-        if (existingThreadId) {
-          const role = span.attributes['threadify.role'] || 'participant';
-          return await this.connection.join(existingThreadId, role);
-        } else {
-          // Determine contract, label, and service
-          const contractName = span.attributes['threadify.contract'] || null;
-          const label = span.attributes['threadify.label'] || span.name;
-          const serviceName = span.attributes['threadify.service'] || this.connection.serviceName;
-          const role = span.attributes['threadify.role'] || 'participant';
-          
-          const tagsFromSpan = span.attributes['threadify.tags'];
-          const tagsFromContext = context.active().getValue(THREADIFY_TAGS_KEY);
-          const tags = tagsFromSpan || tagsFromContext;
-          const startOpts = { serviceName, refs: { otel_trace_id: traceId } };
-          if (tags) {
-            startOpts.tags = Array.isArray(tags) ? tags : [tags];
-          }
-          return await startThread(this.connection, label, contractName, startOpts);
-        }
-      })();
-      
-      this.traceThreadMap.set(traceId, threadPromise);
-      
-      // Start cleanup timer to prevent memory leaks (traces are usually short-lived)
-      // We remove it from the map after 10 minutes. If a span for this trace arrives after 10 mins,
-      // the Engine resolves the same durable trace identity again.
-      setTimeout(() => {
-        this.traceThreadMap.delete(traceId);
-      }, 10 * 60 * 1000).unref?.(); // Use unref if in Node.js so it doesn't keep process alive
+
+    const wasCached = this.traceThreadMap.has(traceId);
+    const thread = await this._getOrCacheTraceThread(traceId, async () => {
+      if (explicitThreadId) {
+        const role = span.attributes['threadify.role'] || 'participant';
+        return await this.connection.join(explicitThreadId, role);
+      }
+      // Determine contract, label, and service
+      const contractName = span.attributes['threadify.contract'] || null;
+      const label = span.attributes['threadify.label'] || span.name;
+      const serviceName = span.attributes['threadify.service'] || this.connection.serviceName;
+      const tagsFromSpan = span.attributes['threadify.tags'];
+      const tagsFromContext = context.active().getValue(THREADIFY_TAGS_KEY);
+      const tags = tagsFromSpan || tagsFromContext;
+      const startOpts = { serviceName, refs: { otel_trace_id: traceId } };
+      if (tags) {
+        startOpts.tags = Array.isArray(tags) ? tags : [tags];
+      }
+      return await startThread(this.connection, label, contractName, startOpts);
+    }, { explicit: Boolean(explicitThreadId) });
+
+    if (wasCached && explicitThreadId && thread.threadId && thread.threadId !== explicitThreadId) {
+      throw new Error('threadify.thread_id conflicts with the thread already bound to this trace');
     }
-    
-    const thread = await this.traceThreadMap.get(traceId);
-    if (thread.threadKey && !this.traceThreadKeys.has(traceId)) {
-      this.traceThreadKeys.set(traceId, thread.threadKey);
-      setTimeout(() => this.traceThreadKeys.delete(traceId), 10 * 60 * 1000).unref?.();
+    if (thread.threadKey) {
+      this._setTraceThreadKey(traceId, thread.threadKey);
     }
     return thread;
   }
@@ -205,7 +277,7 @@ export class ThreadifySpanExporter {
       // Map attributes
       for (const [key, value] of Object.entries(span.attributes)) {
         // Skip internal threadify directives
-        if (['threadify.thread_key', 'threadify.thread_id', 'threadify.contract', 'threadify.label', 'threadify.step_name', 'threadify.role', 'threadify.service', 'threadify.tags', 'threadify.invocation_id'].includes(key)) {
+        if (['threadify.thread_key', 'threadify.thread_token', 'threadify.thread_id', 'threadify.contract', 'threadify.label', 'threadify.step_name', 'threadify.role', 'threadify.service', 'threadify.tags', 'threadify.invocation_id'].includes(key)) {
           continue;
         }
 
@@ -266,16 +338,26 @@ export class ThreadifySpanExporter {
       // Root Span Auto-Complete
       // If this span has no parent, it is the Root Span. When it ends, the trace is done.
       // We automatically end the Threadify thread based on the root span's status.
+      const traceId = span.spanContext().traceId;
+      const attrs = this._mergedAttrs(span);
       const parentSpanId = span.parentSpanId || span.parentSpanContext?.spanId || null;
-      const explicitTarget = span.attributes['threadify.thread_id'] ?? span.resource?.attributes?.['threadify.thread_id'];
+      const explicitTarget = Boolean(
+        this._trimmedAttr(attrs, 'threadify.thread_token') ||
+        this._trimmedAttr(attrs, 'threadify.thread_id') ||
+        this.explicitTargetTraces.has(traceId)
+      );
+      const resolvedKey = this._threadKey(span, attrs);
       if (!explicitTarget && !thread.contractName && !thread.contractId &&
-          ((!parentSpanId && !this._threadKey(span)) || (this._threadKey(span) && span.attributes['threadify.run.complete'] === true))) {
+          ((!parentSpanId && !resolvedKey) || (resolvedKey && span.attributes['threadify.run.complete'] === true))) {
+        const cachedEntry = this.traceThreadMap.get(traceId);
         const complete = async () => {
           if (targetStatus === 'success') await thread.complete('Root span completed successfully');
           else await thread.cancel(message || 'Root span failed');
-          this.traceThreadMap.delete(span.spanContext().traceId);
+          if (this.traceThreadMap.get(traceId) === cachedEntry) {
+            this.traceThreadMap.delete(traceId);
+          }
         };
-        if (completions) completions.set(thread.threadId || this._threadKey(span) || span.spanContext().traceId, complete);
+        if (completions) completions.set(thread.threadId || resolvedKey || traceId, complete);
         else await complete();
       }
     } catch (error) {

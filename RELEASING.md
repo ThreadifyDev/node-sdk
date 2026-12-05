@@ -32,10 +32,21 @@ See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
 
 ## Release a version
 
-1. Run `npm version <version> --no-git-tag-version` to update both manifests.
-2. Update the changelog, commit the SDK changes, and push them to GitHub.
-3. Publish a GitHub release with tag `v<version>` pointing at that commit.
-4. Confirm the Publish npm package workflow succeeds and the version appears on npm.
+Releases run from the workspace root (the folder that holds this SDK and the
+Engine), with the GitHub CLI signed in (`gh auth login`):
+
+1. `make sdk-version SDK=js V=<version>` updates `package.json` and the lockfile,
+   and turns the `[Unreleased]` notes in `CHANGELOG.md` into a dated section.
+   Review the changelog, then commit and push to `main`.
+2. `make sdk-release SDK=js` checks the repo, versions, changelog and npm, runs
+   the same checks as the workflow, pushes the `v<version>` tag, publishes the
+   GitHub release with the changelog notes, follows the publish run and waits
+   for npm. A release left as a draft is published.
+3. `make sdk-status SDK=js` shows the tag, release, publish runs and npm
+   dist-tags.
+
+`make sdk-release-dry-run SDK=js` does the preflight and checks without tagging
+or publishing.
 
 No manual staging approval is needed. Pushing a commit or tag alone does not
 publish; the trigger is a published GitHub release.

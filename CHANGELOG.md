@@ -13,6 +13,13 @@ All notable changes to the Threadify SDK will be documented in this file.
   `refs`, `tags`), `waitFor`, `timeout`, `signal`. Needs an Engine that accepts
   `threadKey` on `recordThreadEvent`; older Engines get a clear error. Not
   available in browser sessions.
+- Team-scoped thread joining and OpenTelemetry correlation: `connection.join()`
+  accepts signed invite tokens (`token` / `{ token }`) as the standard way to
+  join threads across teams and surfaces `invite_required` errors when a plain
+  `threadId` belongs to another team. `OtelSpanExporter` supports
+  `threadify.thread_token` for cross-team span joins, rejects conflicting
+  `threadify.thread_token` and `threadify.thread_id`, and never auto-completes
+  threads joined by explicit token or ID.
 
 ### Fixed
 - `close()` waits for requests already sent (for example a `thread()` call and
@@ -20,6 +27,8 @@ All notable changes to the Threadify SDK will be documented in this file.
   milliseconds (default 5000). Previously a close during `thread()` could drop
   the step that came next.
 - `close()` no longer hangs when the Engine never acknowledges the close.
+- `connection.join()` now correlates responses by `requestId` so concurrent
+  joins and unrelated error frames cannot interfere.
 
 ## [0.5.0] - 2026-12-04
 

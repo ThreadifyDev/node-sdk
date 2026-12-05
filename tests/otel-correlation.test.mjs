@@ -7,8 +7,9 @@ const span = (attributes = {}, traceId = 'a'.repeat(32), resource = {}) => ({
   spanContext: () => ({ traceId, spanId: '1'.repeat(16) }), events: [], status: { code: 1 }
 });
 function fixture(options) {
-  const calls = { starts: [], steps: [], completions: [], refs: [] };
+  const calls = { starts: [], joins: [], steps: [], completions: [], refs: [] };
   const thread = {
+    threadId: 't-1',
     step(name) {
       const event = { name }; calls.steps.push(event);
       return { event, subSteps: [], idempotencyKey(key) { event.key = key; }, addContext(ctx) { event.context = ctx; }, async success() {}, async failed() {} };
@@ -16,8 +17,8 @@ function fixture(options) {
     addRefs(refs) { calls.refs.push(refs); },
     async complete() { calls.completions.push('complete'); }, async cancel() { calls.completions.push('cancel'); }
   };
-  const connection = { isConnected: true, serviceName: 'worker', _debugLog() {}, async getThreadByRef() { return null; }, async start(...args) { calls.starts.push(args); return thread; }, async thread(...args) { calls.starts.push(args); return thread; } };
-  return { exporter: new ThreadifySpanExporter(connection, options), calls, connection };
+  const connection = { isConnected: true, serviceName: 'worker', _debugLog() {}, async getThreadByRef() { return null; }, async start(...args) { calls.starts.push(args); return thread; }, async thread(...args) { calls.starts.push(args); return thread; }, async join(...args) { calls.joins.push(args); return thread; } };
+  return { exporter: new ThreadifySpanExporter(connection, options), calls, connection, thread };
 }
 
 test('reference precedence, resource fallback and workflow opt-out', () => {
@@ -136,4 +137,124 @@ test('completion waits until all spans in the export have been recorded', async 
  const result = await new Promise(resolve => exporter.export([root, child], resolve));
  assert.equal(result.code, 0, result.error?.message);
  assert.equal(completed, true);
+});
+
+test('threadify.thread_token joins via token (trimmed), skips threadKey and root auto-complete, and stays out of context', async () => {
+ const { exporter, calls } = fixture();
+ const token = 'eyJhbGciOiJIUzI1NiJ9.eyJ0aHJlYWRJZCI6InQtMSJ9.sig';
+
+ assert.equal(exporter._threadKey(span({ 'threadify.thread_token': token, 'workflow.run_id': 'run' })), null);
+ assert.equal(exporter._threadKey(span({ 'workflow.run_id': 'run' }, undefined, { 'threadify.thread_token': token })), null);
+
+ await exporter._processSpan(span({
+  'threadify.thread_token': `  ${token}  `,
+  'threadify.thread_id': 't-1',
+  'threadify.thread_key': 'should-not-use-key',
+  'custom.attr': 'ok'
+ }));
+ assert.deepEqual(calls.joins, [[token]]);
+ assert.deepEqual(calls.starts, []);
+ assert.deepEqual(calls.completions, []);
+ assert.equal(calls.steps[0].context['threadify.thread_token'], undefined);
+ assert.equal(calls.steps[0].context['custom.attr'], 'ok');
+
+ // Resource-level thread_token also joins and skips auto-complete
+ await exporter._processSpan(span({}, 'd'.repeat(32), { 'threadify.thread_token': ` ${token}\n` }));
+ assert.deepEqual(calls.joins, [[token], [token]]);
+ assert.deepEqual(calls.starts, []);
+ assert.deepEqual(calls.completions, []);
+});
+
+test('root span without token attribute on a token-joined or id-joined trace never auto-completes', async () => {
+ const { exporter, calls } = fixture();
+ const token = 'eyJhbGciOiJIUzI1NiJ9.eyJ0aHJlYWRJZCI6InQtMSJ9.sig';
+ const traceA = '1'.repeat(32);
+ const traceB = '2'.repeat(32);
+
+ // Child span joins via token; root span on same trace lacks token attribute.
+ const childTokenSpan = { ...span({ 'threadify.thread_token': token }, traceA), parentSpanId: 'parent1234567890' };
+ const rootAfterToken = span({}, traceA);
+ await exporter._processSpan(childTokenSpan);
+ await exporter._processSpan(rootAfterToken);
+ assert.deepEqual(calls.joins, [[token]]);
+ assert.deepEqual(calls.completions, []);
+
+ // Child span joins via thread_id; root span on same trace lacks thread_id attribute.
+ const childIdSpan = { ...span({ 'threadify.thread_id': 't-1' }, traceB), parentSpanId: 'parent1234567890' };
+ const rootAfterId = span({}, traceB);
+ await exporter._processSpan(childIdSpan);
+ await exporter._processSpan(rootAfterId);
+ assert.deepEqual(calls.joins, [[token], ['t-1', 'participant']]);
+ assert.deepEqual(calls.completions, []);
+});
+
+test('conflicting threadify.thread_token and threadify.thread_id rejects without poisoning trace cache', async () => {
+ const { exporter, calls } = fixture();
+ const token = 'eyJhbGciOiJIUzI1NiJ9.eyJ0aHJlYWRJZCI6InQtMSJ9.sig';
+ const traceId = '3'.repeat(32);
+
+ await assert.rejects(
+  exporter._processSpan(span({ 'threadify.thread_token': token, 'threadify.thread_id': 'different-thread' }, traceId)),
+  /threadify\.thread_token conflicts with threadify\.thread_id/
+ );
+ assert.equal(exporter.traceThreadMap.has(traceId), false);
+ assert.equal(exporter.explicitTargetTraces.has(traceId), false);
+
+ // Subsequent valid span on the same trace succeeds.
+ await exporter._processSpan(span({ 'threadify.thread_token': token }, traceId));
+ assert.equal(calls.joins.length, 2);
+});
+
+test('failed start and failed thread_id join clean trace cache for retries', async () => {
+ const { exporter, connection, thread } = fixture();
+ const traceStart = '4'.repeat(32);
+ const traceJoin = '5'.repeat(32);
+
+ let startAttempts = 0;
+ connection.start = async () => {
+  startAttempts++;
+  if (startAttempts === 1) throw new Error('transient start error');
+  return thread;
+ };
+ await assert.rejects(exporter._processSpan(span({}, traceStart)), /transient start error/);
+ assert.equal(exporter.traceThreadMap.has(traceStart), false);
+ await exporter._processSpan(span({}, traceStart));
+ assert.equal(startAttempts, 2);
+
+ let joinAttempts = 0;
+ connection.join = async () => {
+  joinAttempts++;
+  if (joinAttempts === 1) throw new Error('transient join error');
+  return thread;
+ };
+ await assert.rejects(exporter._processSpan(span({ 'threadify.thread_id': 't-1' }, traceJoin)), /transient join error/);
+ assert.equal(exporter.traceThreadMap.has(traceJoin), false);
+ assert.equal(exporter.explicitTargetTraces.has(traceJoin), false);
+ await exporter._processSpan(span({ 'threadify.thread_id': 't-1' }, traceJoin));
+ assert.equal(joinAttempts, 2);
+});
+
+test('TTL expiry checks entry identity so refreshed cache entries are never deleted by older timers', async (t) => {
+ t.mock.timers.enable({ apis: ['setTimeout'] });
+ const { exporter } = fixture();
+ exporter._cacheTtlMs = 100;
+ const traceId = '6'.repeat(32);
+
+ const first = await exporter._getOrCacheTraceThread(traceId, async () => ({ threadId: 't-1' }), { explicit: true });
+ assert.equal(first.threadId, 't-1');
+
+ t.mock.timers.tick(60);
+ // Replace with a refreshed entry before the first timer fires.
+ exporter.traceThreadMap.delete(traceId);
+ const second = await exporter._getOrCacheTraceThread(traceId, async () => ({ threadId: 't-2' }), { explicit: true });
+ assert.equal(second.threadId, 't-2');
+
+ // First timer fires at t=100; second entry must survive until t=160.
+ t.mock.timers.tick(50);
+ assert.equal(exporter.traceThreadMap.has(traceId), true);
+ assert.equal(exporter.explicitTargetTraces.has(traceId), true);
+
+ t.mock.timers.tick(60);
+ assert.equal(exporter.traceThreadMap.has(traceId), false);
+ assert.equal(exporter.explicitTargetTraces.has(traceId), false);
 });

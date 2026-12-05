@@ -1029,15 +1029,20 @@ export class Connection {
   }
 
   /**
-   * Join a thread using token or direct join
-   * @param {string} tokenOrThreadId - JWT invitation token OR threadId for direct join
-   * @param {string} role - Role for direct join (internal services only)
+   * Join an existing thread using an invite token (standard across teams and
+   * external parties) or by threadId (same-team services only).
+   *
+   * Cross-team joins using a plain `threadId` without an invite token reject
+   * with an `Error` whose `code` is `'invite_required'`.
+   *
+   * @param {string} tokenOrThreadId - JWT invitation token (standard across teams) OR threadId (same-team direct join only)
+   * @param {string|null} [role=null] - Role for same-team direct join (omitted for invite tokens; role and accessLevel come from the invite)
    * @returns {Promise<ThreadInstance>} - Returns a new ThreadInstance for the joined thread
    * @example
-   * // Join via token (accessLevel comes from the invite, e.g. FOR_OBSERVER)
-   * const thread = await connection.join(token);
+   * // Standard: join via invite token (works across teams; role and accessLevel come from the invite)
+   * const thread = await connection.join(inviteToken);
    *
-   * // Direct join (defaults to participant accessLevel)
+   * // Same-team only: direct join by threadId (defaults to participant accessLevel)
    * const thread = await connection.join(threadId);
    * const thread = await connection.join(threadId, 'supplier');
    */
@@ -1048,65 +1053,74 @@ export class Connection {
     if (!this.isConnected) {
       throw new Error("Thread must be connected to join. Call Threadify.connect() first.");
     }
+    if (typeof tokenOrThreadId !== 'string') {
+      throw new Error('Invalid join parameters. Use join(token), join(threadId), or join(threadId, role)');
+    }
 
     // Determine if this is token-based or direct join
     // Tokens (JWTs) have 3 dot-separated parts or are long opaque strings.
-    const isTokenJoin = !role && typeof tokenOrThreadId === 'string' && (tokenOrThreadId.split('.').length === 3 || tokenOrThreadId.length > 50);
-    const isDirectJoin = typeof tokenOrThreadId === 'string';
+    const isTokenJoin = !role && (tokenOrThreadId.split('.').length === 3 || tokenOrThreadId.length > 50);
+    const message = isTokenJoin
+      ? { action: 'joinThread', threadToken: tokenOrThreadId }
+      : { action: 'joinThread', threadId: tokenOrThreadId, ...(role ? { role } : {}) };
 
-    return new Promise((resolve, reject) => {
-      // Set up one-time listener for join response
-      const responseHandler = (data) => {
-        if (data.action === 'joinThread') {
-          if (data.status === 'success') {
-            this._debugLog(`Joined thread: ${data.threadId}`);
-            this._debugLog(`Role: ${data.role}, AccessLevel: ${data.accessLevel}`);
+    if (isTokenJoin) {
+      this._debugLog(`Joining thread with token: ${tokenOrThreadId.substring(0, 20)}...`);
+    } else {
+      this._debugLog(`Joining thread directly: ${tokenOrThreadId}${role ? ' as ' + role : ''}`);
+    }
 
-            // Create and return a ThreadInstance
-            const threadInstance = new ThreadInstance(
-              this,
-              data.threadId,
-              data.contractId,
-              data.role,
-              data.accessLevel,
-              null // refs
-            );
-
-            resolve(threadInstance);
-          } else {
-            reject(new Error(data.message || 'Failed to join thread'));
-          }
-          return true;
+    let data;
+    try {
+      data = await request(this, message);
+    } catch (error) {
+      const resp = error.response;
+      if (resp) {
+        let errMessage = resp.message || 'Failed to join thread';
+        if (resp.code === 'invite_required' && !/invite/i.test(errMessage)) {
+          errMessage = resp.message
+            ? `${resp.message} (joining another team's thread requires an invite token)`
+            : "Joining another team's thread requires an invite token";
         }
-        return false;
-      };
-
-      this._onceResponse(responseHandler, reject);
-
-      // Send appropriate join message
-      if (isTokenJoin) {
-        // Token-based join (external parties)
-        this._debugLog(`Joining thread with token: ${tokenOrThreadId.substring(0, 20)}...`);
-        this._send({
-          action: 'joinThread',
-          threadToken: tokenOrThreadId
-        });
-      } else if (isDirectJoin) {
-        this._debugLog(`Joining thread directly: ${tokenOrThreadId}${role ? ' as ' + role : ''}`);
-        this._send({
-          action: 'joinThread',
-          threadId: tokenOrThreadId,
-          role: role || undefined
-        });
-      } else {
-        reject(new Error('Invalid join parameters. Use join(token), join(threadId), or join(threadId, role)'));
+        const err = new Error(errMessage);
+        if (resp.code !== undefined) err.code = resp.code;
+        err.response = resp;
+        if (error.requestId !== undefined) err.requestId = error.requestId;
+        throw err;
       }
+      throw error;
+    }
 
-      // Timeout after 10 seconds
-      setTimeout(() => {
-        reject(new Error('Join thread timeout'));
-      }, 10000);
-    });
+    this._debugLog(`Joined thread: ${data.threadId}`);
+    this._debugLog(`Role: ${data.role}, AccessLevel: ${data.accessLevel}`);
+
+    const existing = this.threads.get(data.threadId);
+    if (existing) {
+      if (data.contractId !== undefined) existing.contractId = data.contractId;
+      if (data.contractName !== undefined) existing.contractName = data.contractName;
+      if (data.contractVersion !== undefined) existing.contractVersion = data.contractVersion;
+      if (data.label !== undefined) existing.label = data.label;
+      if (data.threadKey !== undefined) existing.threadKey = data.threadKey;
+      if (data.role !== undefined) existing.role = data.role;
+      if (data.accessLevel !== undefined) existing.accessLevel = data.accessLevel;
+      if (data.refs !== undefined) existing.refs = data.refs;
+      return existing;
+    }
+
+    const threadInstance = new ThreadInstance(
+      this,
+      data.threadId,
+      data.contractId,
+      data.role,
+      data.accessLevel,
+      data.refs || null
+    );
+    if (data.contractName !== undefined) threadInstance.contractName = data.contractName;
+    if (data.contractVersion !== undefined) threadInstance.contractVersion = data.contractVersion;
+    if (data.label !== undefined) threadInstance.label = data.label;
+    if (data.threadKey !== undefined) threadInstance.threadKey = data.threadKey;
+    this.threads.set(data.threadId, threadInstance);
+    return threadInstance;
   }
 }
 
@@ -1274,6 +1288,7 @@ export class ThreadInstance {
 
       this._send({
         action: 'inviteParty',
+        threadId: this.id,
         role,
         accessLevel,
         expiresIn
