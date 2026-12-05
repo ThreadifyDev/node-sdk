@@ -4,6 +4,8 @@ All notable changes to the Threadify SDK will be documented in this file.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-05
+
 ### Added
 - `connection.record(threadKey, stepName, options?)` creates or resumes the
   thread and records the step in one message. Use it when nothing else needs
