@@ -1,9 +1,8 @@
-import { request, waitForDecision, waitError, invocationID, waitOptions, checkedValidation } from './Wait.js';
+import { request, awaitDecision, waitError, invocationID, waitOptions, checkedValidation, checkedOutcome } from './Wait.js';
 import { ThreadStep } from './ThreadStep.js';
 import { Notification } from './Notification.js';
 import { DataRetriever, ArchivedThread, ArchivedStep } from './DataRetriever.js';
 import { ThreadifySpanExporter } from './OtelSpanExporter.js';
-import { CAN_QUERY, SHOULD_QUERY, NEXT_QUERY, decisionCandidate } from './Decisions.js';
 
 /**
  * Rulebooks name thread events with a "$" ("$thread.completed"). Accept that
@@ -1212,33 +1211,6 @@ export class ThreadInstance {
     this.connection._onceResponse(handler, reject);
   }
 
-  /** Explain current Contract eligibility; this does not claim execution. */
-  async can(options) {
-    const candidate = decisionCandidate(options);
-    if (options.context !== undefined && (options.context === null || typeof options.context !== 'object' || Array.isArray(options.context))) {
-      throw new TypeError('Context must be a JSON object');
-    }
-    const data = await this.connection._getDataRetriever().graphqlClient.query(CAN_QUERY, {
-      threadId: this.threadId, ...candidate, context: options.context ?? null
-    });
-    return data.can;
-  }
-
-  /** Advisory classifier response for one candidate; this does not claim execution. */
-  async should(options) {
-    const candidate = decisionCandidate(options);
-    const data = await this.connection._getDataRetriever().graphqlClient.query(SHOULD_QUERY, {
-      threadId: this.threadId, ...candidate
-    });
-    return data.should;
-  }
-
-  /** List bounded, Contract-valid paths from the current Thread state. */
-  async next() {
-    const data = await this.connection._getDataRetriever().graphqlClient.query(NEXT_QUERY, { threadId: this.threadId });
-    return data.next;
-  }
-
   /**
    * Create an invitation token for this thread
    * @param {Object} options - Invitation options
@@ -1296,19 +1268,28 @@ export class ThreadInstance {
     });
   }
 
-  /** Wait for flow permission for one invocation. Does not mark the step successful. */
-  async waitFor(stepName, options = {}) {
+  /**
+   * Ask whether this step may run next. The Engine runs the rulebook's `before`
+   * rules with `options.context`. When they allow it, the step is reserved for
+   * this invocation until you report it or call `grant.cancel()`, so two callers
+   * can't act on the same "yes". Throws THREADIFY_PERMISSION_DENIED otherwise.
+   * Does not mark the step successful: report the outcome with thread.step(...).
+   */
+  async can(stepName, options = {}) {
     if (typeof stepName !== 'string' || !stepName.trim()) throw new TypeError('Step name is required');
+    if (options.context !== undefined && (options.context === null || typeof options.context !== 'object' || Array.isArray(options.context))) {
+      throw new TypeError('Context must be a JSON object');
+    }
     const id = options.invocationId ?? invocationID();
     const query = { stepName, invocationId: id };
     let result;
-    try { result = await waitForDecision(this, query, options); }
+    try { result = await awaitDecision(this, 'can', { ...query, ...(options.context ? { context: options.context } : {}) }, options); }
     catch (error) { error.invocationId = id; error.stepName = stepName; throw error; }
     if (result.decision !== 'allowed') throw waitError('THREADIFY_PERMISSION_DENIED', result.message || 'Permission denied', { decision: result });
     const grant = {
       ...result,
       cancel: async () => {
-        const cancelled = await request(this.connection, { action: 'waitFor', threadId: this.threadId, ...query, cancel: true });
+        const cancelled = await request(this.connection, { action: 'can', threadId: this.threadId, ...query, cancel: true });
         if (cancelled.decision !== 'cancelled') throw waitError('THREADIFY_PERMISSION_DENIED', cancelled.message, { decision: cancelled });
         if (this.invocationGrants.get(stepName)?.invocationId === id) this.invocationGrants.delete(stepName);
         return cancelled;
@@ -1318,13 +1299,19 @@ export class ThreadInstance {
     return grant;
   }
 
-  /** Resume waiting for the exact event returned by a prior submission. */
-  async waitForValidation(stepName, stepId, options = {}) {
-    const result = await waitForDecision(this, { stepName, stepId }, options);
-    if (result.decision !== 'passed') {
-      throw waitError(result.decision === 'violated' ? 'THREADIFY_VALIDATION_VIOLATED' : 'THREADIFY_VALIDATION_UNAVAILABLE', result.message || 'Validation unavailable', { validation: result, stepId });
-    }
-    return result;
+  /**
+   * Wait until a step has happened and been judged correct: it succeeded and
+   * every rule on it passed. Without `options.stepId` this waits on the latest
+   * report of `stepName` on the thread, from any service; with it, on that exact
+   * event (for example `error.stepId` after a report wait timed out).
+   * Throws THREADIFY_VALIDATION_VIOLATED, THREADIFY_STEP_FAILED or
+   * THREADIFY_VALIDATION_UNAVAILABLE when the step isn't correct.
+   */
+  async waitFor(stepName, options = {}) {
+    if (typeof stepName !== 'string' || !stepName.trim()) throw new TypeError('Step name is required');
+    if (options.stepId !== undefined && (typeof options.stepId !== 'string' || !options.stepId)) throw new TypeError('stepId must be a non-empty string');
+    try { return checkedOutcome(await awaitDecision(this, 'waitFor', { stepName, ...(options.stepId ? { stepId: options.stepId } : {}) }, options)); }
+    catch (error) { error.stepName = stepName; throw error; }
   }
 
   /**

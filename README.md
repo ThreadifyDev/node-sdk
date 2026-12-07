@@ -59,7 +59,7 @@ const response = await fetch(`${engineUrl}/v1/browser-tokens`, {
   },
   body: JSON.stringify({
     origin: 'https://app.example.com',
-    actions: ['startThread', 'recordThreadEvent', 'recordBrowserAction', 'waitFor'],
+    actions: ['startThread', 'recordThreadEvent', 'recordBrowserAction', 'can', 'waitFor'],
     thread_keys: [`order:${orderId}`],
     thread_ids: [],
     ttl_seconds: 300
@@ -144,10 +144,6 @@ application endpoint that authenticates the user and enforces thread access
 before proxying approved queries. Do not expose an unrestricted service-key
 GraphQL proxy to the browser.
 
-The [live browser sample](examples/browser-live/README.md) carries one
-contracted thread across four pages and displays `can`, `should`, and `next`
-through a session-scoped backend endpoint.
-
 ## Track a workflow
 
 ```javascript
@@ -159,23 +155,28 @@ await thread.step('order_placed')
   .success();
 ```
 
-## Contract decisions
+## Check before acting, wait for what happened
 
 ```javascript
-const paths = await thread.next(); // All currently possible Contract paths.
-const eligibility = await thread.can({ goal: 'I want to process a refund' });
+// Looking forward: may this step run next? Runs the rulebook's `before` rules
+// with the data the step will carry, and reserves the step for this caller.
+const grant = await thread.can('issue_refund', { context: { amount: 250 } });
+await refunds.create({ amount: 250 });
+await thread.step('issue_refund').addContext({ amount: 250 }).success(); // uses up the reservation
 
-if (eligibility.allowed) {
-  const advice = await thread.should({ action: eligibility.stepName }); // Optional advice.
-  const grant = await thread.waitFor(eligibility.stepName); // Atomic claim.
-  // Execute the action, then report its outcome through thread.step(...).
-}
+// Looking back: wait until a step has happened and been judged correct
+// (it succeeded and every rule on it passed), from this service or another.
+await thread.waitFor('funds_settled');
 ```
 
-`can()`, `should()`, and `next()` are read-only snapshots. `next()` does not
-rank paths. An ambiguous goal returns `status: "uncertain"`; fresh prerequisites
-may return `status: "requires_claim"`. Always use `waitFor()` before a guarded
-side effect, even after `can()` reports `allowed`.
+`can()` throws `THREADIFY_PERMISSION_DENIED` when a rule says no. While a
+reservation is open, another caller's `can()` for the same step waits. Call
+`grant.cancel()` if you decide not to act.
+
+`waitFor()` throws `THREADIFY_VALIDATION_VIOLATED`, `THREADIFY_STEP_FAILED` or
+`THREADIFY_VALIDATION_UNAVAILABLE` when the step isn't correct. Pass
+`{ stepId }` to wait on one exact event, for example `error.stepId` after a
+`success('', { waitFor: true })` report timed out.
 
 See [docs.threadify.dev](https://docs.threadify.dev) for contracts, joining
 threads, the Data Retrieval API, real-time notifications, the OpenTelemetry

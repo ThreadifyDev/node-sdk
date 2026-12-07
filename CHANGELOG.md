@@ -4,6 +4,28 @@ All notable changes to the Threadify SDK will be documented in this file.
 
 ## [Unreleased]
 
+### Changed (breaking)
+- `thread.can(stepName, { context, invocationId, timeout, signal })` now asks
+  permission before a side effect. It runs the rulebook's `before` rules with
+  `context` and, when allowed, reserves the step for this invocation until it's
+  reported or `grant.cancel()` is called. This is what `thread.waitFor(stepName)`
+  used to do. The old read-only `can({ action | goal })` is gone.
+- `thread.waitFor(stepName, { stepId, timeout, signal })` now looks back: it
+  resolves once the latest report of the step (or the exact `stepId` event)
+  succeeded and every rule on it passed. It throws
+  `THREADIFY_VALIDATION_VIOLATED`, the new `THREADIFY_STEP_FAILED`, or
+  `THREADIFY_VALIDATION_UNAVAILABLE` otherwise.
+
+### Removed
+- `thread.should()`, `thread.next()` and `thread.waitForValidation()`. Use
+  `thread.waitFor(stepName, { stepId })` in place of `waitForValidation`.
+- The `step_candidate` classification from `captureAction()`; the Engine never
+  produced it.
+- The `examples/browser-live` sample. It needed a Gherkin contract and the
+  removed GraphQL `can`/`should`/`next` queries.
+
+Needs an Engine that supports the `can` action and looking-back `waitFor`.
+
 ## [0.6.0] - 2026-12-05
 
 ### Added

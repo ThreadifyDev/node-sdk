@@ -50,27 +50,20 @@ export interface WaitOptions {
 export interface ReportOptions extends WaitOptions { waitFor?: boolean; }
 export interface ValidationDecision {
   threadId: string; stepName: string; stepId?: string; invocationId?: string;
-  decision: 'allowed' | 'pending' | 'passed' | 'violated' | 'unvalidated' | 'denied' | 'unavailable' | 'cancelled' | 'timed_out';
+  decision: 'allowed' | 'pending' | 'passed' | 'violated' | 'failed' | 'unvalidated' | 'denied' | 'unavailable' | 'cancelled' | 'timed_out';
   message?: string; violations?: Array<Record<string, unknown>>;
 }
 export interface InvocationGrant extends ValidationDecision { invocationId: string; cancel(): Promise<ValidationDecision>; }
-export type DecisionCandidate = { action: string; goal?: never } | { goal: string; action?: never };
-export type CanOptions = DecisionCandidate & { context?: Record<string, string | number | boolean> };
-export interface CanDecision {
-  threadId: string; stepName: string; allowed: boolean;
-  status: 'allowed' | 'denied' | 'uncertain' | 'requires_claim';
-  matchedBy: 'exact' | 'classifier' | 'none';
-  requiredSteps: string[]; satisfiedSteps: string[]; missingSteps: string[];
-  previousStep: string | null; reason: string;
+export interface CanOptions extends WaitOptions {
+  /** The data the step will be reported with, so `before` rules can judge it (for example the amount). */
+  context?: Record<string, unknown>;
+  /** Reuse a known invocation to get the same reservation back after a crash or lost response. */
+  invocationId?: string;
 }
-export interface ShouldDecision {
-  threadId: string; stepName: string; eligible: boolean;
-  recommendation: 'yes' | 'no' | 'uncertain' | 'unavailable'; reason: string;
+export interface WaitForOptions extends WaitOptions {
+  /** Wait on this exact event instead of the latest report of the step. */
+  stepId?: string;
 }
-export interface NextPath {
-  actions: string[]; status: 'allowed' | 'requires_claim'; reason: string;
-}
-export interface NextDecision { threadId: string; paths: NextPath[]; }
 export interface StepResult {
   stepId?: string;
   validation?: ValidationDecision;
@@ -415,15 +408,20 @@ export class ThreadInstance {
    */
   step(stepName: string, serviceName?: string): ThreadStep;
   /** Capture browser action evidence without completing a business step. */
-  captureAction(name: string, context?: StepContext, options?: { eventType?: string; path?: string; eventId?: string }): Promise<{ classification: 'free_form' | 'step_candidate' | 'substep' | 'mapped_step' | 'mapping_rejected'; mappedStep?: string; stepId?: string; message?: string }>;
-  /** Read-only eligibility; use waitFor before a side effect. */
-  can(options: CanOptions): Promise<CanDecision>;
-  /** Advisory answer about one candidate action. */
-  should(options: DecisionCandidate): Promise<ShouldDecision>;
-  /** Bounded potential action paths from the current Contract state. */
-  next(): Promise<NextDecision>;
-  waitFor(stepName: string, options?: WaitOptions & { invocationId?: string }): Promise<InvocationGrant>;
-  waitForValidation(stepName: string, stepId: string, options?: WaitOptions): Promise<ValidationDecision>;
+  captureAction(name: string, context?: StepContext, options?: { eventType?: string; path?: string; eventId?: string }): Promise<{ classification: 'free_form' | 'substep' | 'mapped_step' | 'mapping_rejected'; mappedStep?: string; stepId?: string; message?: string }>;
+  /**
+   * Ask whether this step may run next. Runs the rulebook's `before` rules with
+   * `options.context`; on "allowed" the step is reserved for this invocation
+   * until it's reported or the grant is cancelled. Throws THREADIFY_PERMISSION_DENIED otherwise.
+   */
+  can(stepName: string, options?: CanOptions): Promise<InvocationGrant>;
+  /**
+   * Wait until a step has happened and been judged correct (it succeeded and
+   * every rule on it passed): the latest report of `stepName`, or the exact
+   * event in `options.stepId`. Throws THREADIFY_VALIDATION_VIOLATED,
+   * THREADIFY_STEP_FAILED or THREADIFY_VALIDATION_UNAVAILABLE otherwise.
+   */
+  waitFor(stepName: string, options?: WaitForOptions): Promise<ValidationDecision>;
 
   /**
    * Add external references to this thread

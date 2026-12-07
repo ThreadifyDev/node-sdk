@@ -62,13 +62,14 @@ export function request(connection, message, options = {}) {
   });
 }
 
-// One request and one final response. Older Engines that return a pending
-// snapshot are rejected instead of silently reverting to SDK polling.
-async function waitForDecision(thread, query, options = {}) {
+// One request and one final response, for `can` (looking forward) or `waitFor`
+// (looking back). Older Engines that return a pending snapshot are rejected
+// instead of silently reverting to SDK polling.
+async function awaitDecision(thread, action, query, options = {}) {
   const { timeout, signal } = waitOptions(options);
   let result;
   try { result = await request(thread.connection, {
-    action: 'waitFor', threadId: thread.threadId, ...query, await: true, timeoutMs: Math.ceil(timeout)
+    action, threadId: thread.threadId, ...query, await: true, timeoutMs: Math.ceil(timeout)
   }, { timeout, signal }); }
   catch (error) { error.stepId ??= query.stepId; error.invocationId ??= query.invocationId; throw error; }
   checkWaitResult(result);
@@ -97,6 +98,15 @@ export function checkedValidation(result, stepId) {
   return result;
 }
 
+// A step counts as correct only when it succeeded and every rule on it passed.
+export function checkedOutcome(result) {
+  if (result.decision === 'passed') return result;
+  const detail = { validation: result, stepId: result.stepId };
+  if (result.decision === 'violated') throw waitError('THREADIFY_VALIDATION_VIOLATED', result.message || 'Step broke a rule', detail);
+  if (result.decision === 'failed') throw waitError('THREADIFY_STEP_FAILED', result.message || 'Step failed', detail);
+  throw waitError('THREADIFY_VALIDATION_UNAVAILABLE', result.message || 'Validation unavailable', detail);
+}
+
 export function invocationID() { return randomUUID(); }
 
-export { waitForDecision };
+export { awaitDecision };

@@ -33,7 +33,7 @@ export interface BrowserAutoCaptureOptions {
 export class BrowserAutoCapture {
   constructor(options: BrowserAutoCaptureOptions);
   scope(root: Element, options?: { include?: string[]; thread?: ThreadInstance; steps?: Record<string, string> }): () => void;
-  capture(name: string, context?: StepContext, options?: { eventType?: string; path?: string; eventId?: string }): Promise<{ classification: 'free_form' | 'step_candidate' | 'substep' | 'mapped_step' | 'mapping_rejected'; mappedStep?: string; stepId?: string; message?: string }>;
+  capture(name: string, context?: StepContext, options?: { eventType?: string; path?: string; eventId?: string }): Promise<{ classification: 'free_form' | 'substep' | 'mapped_step' | 'mapping_rejected'; mappedStep?: string; stepId?: string; message?: string }>;
   stop(): void;
 }
 
