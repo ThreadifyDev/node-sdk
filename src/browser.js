@@ -1,6 +1,6 @@
 import { Connection, ThreadInstance, connectionClosedError } from './Thread.js';
 import { Notification } from './Notification.js';
-import { ThreadifySpanExporter } from './OtelSpanExporter.js';
+import { ThreadifySpanExporter, mark } from './OtelSpanExporter.js';
 import { engineEndpoints } from './Endpoints.js';
 import { request } from './Wait.js';
 import { BrowserAutoCapture } from './BrowserAutoCapture.js';
@@ -121,5 +121,5 @@ export class ThreadifyBrowser {
   }
 }
 
-export { Connection, ThreadInstance, Notification, ThreadifySpanExporter, BrowserAutoCapture };
+export { Connection, ThreadInstance, Notification, ThreadifySpanExporter, BrowserAutoCapture, mark };
 export default ThreadifyBrowser;

@@ -59,7 +59,7 @@ const response = await fetch(`${engineUrl}/v1/browser-tokens`, {
   },
   body: JSON.stringify({
     origin: 'https://app.example.com',
-    actions: ['startThread', 'recordThreadEvent', 'recordBrowserAction', 'can', 'waitFor'],
+    actions: ['startThread', 'recordThreadEvent', 'can', 'waitFor'],
     thread_keys: [`order:${orderId}`],
     thread_ids: [],
     ttl_seconds: 300
@@ -86,55 +86,37 @@ const thread = await connection.thread(`order:${orderId}`);
 await thread.step('order_placed').addContext({ orderId }).success();
 ```
 
-### Capture browser actions
+### Mark elements instead of writing JavaScript
 
-Auto capture is opt in. It records clicks, form submissions, and field changes
-on the current thread. A component can narrow capture to its own include list;
-the nearest registered component controls its descendants. An action mapped to
-a contract step records that step on the same thread. Other actions are stored
-as activity evidence and may be classified as step candidates or substeps;
-they do not complete contract steps.
+Every browser step is declared in your code. `thread.step(...)` is one way;
+marking an element with `data-threadify-step` is the other. Auto capture
+records a step when a marked element is clicked, a marked form is submitted, or
+a marked field changes. Everything else on the page is ignored.
+
+```html
+<button data-threadify-step="order_placed" data-threadify-context-order-id="ORD-12345">
+  Place order
+</button>
+```
 
 ```javascript
 const capture = ThreadifyBrowser.autoCapture({ thread });
 
-// Register when the component mounts; call dispose when it unmounts.
-const dispose = capture.scope(checkoutElement, {
-  include: ['#place-order', '#check-availability'],
-  steps: { '#place-order': 'order_placed' }
-});
+// Optional: a component can record its marked elements on its own thread.
+const dispose = capture.scope(checkoutElement, { thread: checkoutThread });
 
-// The button can supply bounded context for the mapped step:
-// <button id="place-order" data-threadify-context-order-id="ORD-12345">
-//   Place order
-// </button>
-
-// Manual evidence works without auto capture, including on threads without a contract.
-await thread.captureAction('shipping_quote_requested', { quoteId: 'q42' });
 dispose();
 capture.stop();
 ```
 
-`include` accepts action names from `data-threadify-action` or CSS selectors.
-`data-threadify-step="order_placed"` is another way to map an included action.
-Alternatively, an Engine administrator can set an action-to-step rule in
-the contract version page under **Input config**, one
-`action=contract_step` per line. Comma-separated actions can share a step, as
-in `click_a,click_b=contract_step`. The website then only needs auto capture and
-the active thread; it does not need to declare that step mapping. Rules apply
-to future actions on matching contracted threads and are validated by the
-Engine. Earlier activity stays as evidence rather than becoming completed
-steps retroactively. A capture result reports `mapped_step` and its `stepId`,
-or `mapping_rejected` with a reason when the step could not be recorded.
-Publishing a new contract version copies links whose target steps still exist.
-Input config covers OTel spans and auto-captured browser actions; direct SDK
-events bypass these mappings.
-Forms may mark specific inputs with `data-threadify-context="fieldName"` to
-add their values; password and file inputs are skipped. Auto capture does not
+`data-threadify-context-<name>` attributes on the marked element or its
+ancestors add context to the step (`-` becomes `_`).
+Inside a marked form, mark inputs with `data-threadify-context="fieldName"` to
+add their values on submit; password and file inputs are skipped. Auto capture does not
 read unmarked input values. Capture continues across SPA route changes while
 the registered root stays mounted; re-register component scopes on mount and
 dispose them on unmount. For full-page navigation, resume the same thread key
-on each page, as in the live sample.
+on each page.
 
 The SDK renews the grant before it expires by calling `getAccessToken` again.
 The Engine checks the grant, origin, source key, action, and thread scope on

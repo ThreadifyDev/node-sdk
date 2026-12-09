@@ -1,35 +1,23 @@
 const DEFAULT_EVENTS = ['click', 'submit', 'change'];
+const MARKED = '[data-threadify-step]';
 
 function elementFrom(event) {
   const path = event.composedPath?.() || [event.target];
   return path.find(node => node?.nodeType === 1) || null;
 }
 
-function actionElement(target, type) {
-  if (type === 'submit') return target.closest?.('form') || null;
-  if (type === 'change') return target.closest?.('input, select, textarea') || null;
-  if (type !== 'click') return null;
-  const element = target.closest?.('button, input[type="button"], input[type="submit"], a[href], [role="button"], [data-threadify-action], [data-threadify-step]');
-  if (element?.matches?.('button[type="submit"], input[type="submit"]') && element.closest?.('form')) return null;
-  return element || null;
-}
-
-function mappedClickElement(target, rules, boundary) {
-  for (const rule of rules) {
-    try {
-      const match = target.closest?.(rule);
-      if (match && (match === boundary || boundary.contains?.(match))) return match;
-    } catch { /* Action names do not have to be CSS selectors. */ }
+/** The marked element an event belongs to. Unmarked elements are never recorded. */
+function markedElement(target, type, boundary) {
+  let element = null;
+  if (type === 'submit') element = target.closest?.(`form${MARKED}`) || null;
+  else if (type === 'change') element = target.closest?.(`input${MARKED}, select${MARKED}, textarea${MARKED}`) || null;
+  else if (type === 'click') {
+    element = target.closest?.(MARKED) || null;
+    // Forms and fields record on submit and change, not when clicked.
+    if (element?.matches?.('form, input:not([type="button"]):not([type="submit"]), select, textarea')) element = null;
   }
-  return null;
-}
-
-function actionName(element, type) {
-  const explicit = element.getAttribute?.('data-threadify-action');
-  if (explicit?.trim()) return explicit.trim();
-  const tag = element.tagName?.toLowerCase() || 'element';
-  const identity = element.id || element.getAttribute?.('name') || element.getAttribute?.('role') || tag;
-  return `${type}:${String(identity).slice(0, 96)}`;
+  if (!element || !(element === boundary || boundary.contains?.(element))) return null;
+  return element;
 }
 
 function contextFrom(element, boundary, type) {
@@ -51,64 +39,32 @@ function contextFrom(element, boundary, type) {
   return context;
 }
 
-function included(include, name, element, boundary) {
-  if (include === undefined) return true;
-  return include.some(rule => {
-    if (rule === name) return true;
-    try {
-      const match = element.closest?.(rule);
-      return !!match && (match === boundary || boundary.contains?.(match));
-    } catch { return false; }
-  });
-}
-
-function mappedStep(steps, name, element, boundary) {
-  const explicit = element.getAttribute?.('data-threadify-step');
-  if (explicit?.trim()) return explicit.trim();
-  for (const [rule, stepName] of Object.entries(steps || {})) {
-    if (included([rule], name, element, boundary)) return stepName;
-  }
-  return null;
-}
-
-/** Opt-in, component-scoped browser action evidence capture. */
+/**
+ * Records steps for elements marked with data-threadify-step, the declarative
+ * form of thread.step(name).success(). Everything else on the page is ignored.
+ */
 export class BrowserAutoCapture {
-  constructor({ thread, root = globalThis.document, events = DEFAULT_EVENTS, steps = {}, onError, onRecorded } = {}) {
-    if (!thread || typeof thread.captureAction !== 'function') throw new TypeError('A Threadify thread is required');
+  constructor({ thread, root = globalThis.document, events = DEFAULT_EVENTS, onError, onRecorded } = {}) {
+    if (!thread || typeof thread.step !== 'function') throw new TypeError('A Threadify thread is required');
     if (!root || typeof root.addEventListener !== 'function') throw new TypeError('A DOM root is required');
     if (!Array.isArray(events) || events.some(event => !DEFAULT_EVENTS.includes(event))) throw new TypeError('Unsupported browser event');
-    if (!steps || typeof steps !== 'object' || Array.isArray(steps) || Object.entries(steps).some(([rule, step]) => !rule.trim() || typeof step !== 'string' || !step.trim())) {
-      throw new TypeError('steps must map action names or CSS selectors to step names');
-    }
     this.thread = thread;
     this.root = root;
     this.onError = onError;
     this.onRecorded = onRecorded;
-    this.steps = steps;
     this.scopes = [];
     this.events = [...new Set(events)];
     this.listener = event => this._captureEvent(event);
     for (const event of this.events) root.addEventListener(event, this.listener);
   }
 
-  /** Register an include list owned by one component. Nearest scope wins. */
-  scope(root, { include, thread, steps = {} } = {}) {
+  /** Record a component's marked elements on its own thread. Nearest scope wins. */
+  scope(root, { thread } = {}) {
     if (!root || !this.root.contains?.(root)) throw new TypeError('Component root must be inside the capture root');
-    if (include !== undefined && (!Array.isArray(include) || include.some(rule => typeof rule !== 'string' || !rule.trim()))) {
-      throw new TypeError('include must be an array of action names or CSS selectors');
-    }
-    if (thread !== undefined && typeof thread.captureAction !== 'function') throw new TypeError('Invalid component thread');
-    if (!steps || typeof steps !== 'object' || Array.isArray(steps) || Object.entries(steps).some(([rule, step]) => !rule.trim() || typeof step !== 'string' || !step.trim())) {
-      throw new TypeError('steps must map action names or CSS selectors to step names');
-    }
-    const scope = { root, include, thread: thread || this.thread, steps };
+    if (thread !== undefined && typeof thread?.step !== 'function') throw new TypeError('Invalid component thread');
+    const scope = { root, thread: thread || this.thread };
     this.scopes.push(scope);
     return () => { const i = this.scopes.indexOf(scope); if (i >= 0) this.scopes.splice(i, 1); };
-  }
-
-  /** Manually capture action evidence with context. */
-  capture(name, context = {}, options = {}) {
-    return this.thread.captureAction(name, context, options);
   }
 
   _captureEvent(event) {
@@ -120,21 +76,16 @@ export class BrowserAutoCapture {
       if (scope) break;
     }
     const boundary = scope?.root || this.root;
-    const rules = [...(scope?.include || []), ...Object.keys(scope?.steps || this.steps)];
-    const element = actionElement(target, event.type) ||
-      (event.type === 'click' ? mappedClickElement(target, rules, boundary) : null);
-    if (!element || !this.root.contains?.(element)) return;
-    const name = actionName(element, event.type);
-    if (!included(scope?.include, name, element, boundary)) return;
+    const element = markedElement(target, event.type, boundary);
+    if (!element) return;
+    const step = element.getAttribute?.('data-threadify-step')?.trim();
+    if (!step) return;
     const context = contextFrom(element, boundary, event.type);
     const path = globalThis.location?.pathname || '';
     const activeThread = scope?.thread || this.thread;
-    const step = mappedStep(scope?.steps || this.steps, name, element, boundary);
     Promise.resolve()
-      .then(() => step
-        ? activeThread.step(step).addContext(context).success()
-        : activeThread.captureAction(name, context, { eventType: event.type, path }))
-      .then(result => this.onRecorded?.({ name, step, context, eventType: event.type, path, result }))
+      .then(() => activeThread.step(step).addContext(context).success())
+      .then(result => this.onRecorded?.({ step, context, eventType: event.type, path, result }))
       .catch(error => this.onError?.(error));
   }
 

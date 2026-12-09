@@ -17,6 +17,54 @@ function startThread(connection, ...args) {
 const THREADIFY_TAGS_KEY = createContextKey('threadify.tags');
 
 /**
+ * Mark an OpenTelemetry span as a Threadify step.
+ * Sets `threadify.step_name`, and optionally `threadify.thread_key` and `threadify.context.*`.
+ * Marked spans appear in Connectors -> OpenTelemetry ticked by default.
+ *
+ * @template T
+ * @param {T} span - An OpenTelemetry Span (any object with `setAttribute(key, value)`)
+ * @param {string} stepName - The Threadify step name to record for this span
+ * @param {{ threadKey?: string, context?: Record<string, unknown> }} [options={}]
+ * @returns {T} The span, for chaining
+ */
+export function mark(span, stepName, options = {}) {
+  if (!span || typeof span.setAttribute !== 'function') {
+    return span;
+  }
+  if (typeof stepName !== 'string' || stepName.trim() === '') {
+    throw new TypeError('stepName must be a non-empty string');
+  }
+  span.setAttribute('threadify.step_name', stepName.trim());
+
+  if (options && options.threadKey !== undefined && options.threadKey !== null) {
+    if (typeof options.threadKey !== 'string' || options.threadKey.trim() === '') {
+      throw new TypeError('threadKey must be a non-empty string');
+    }
+    const key = options.threadKey.trim();
+    if (new TextEncoder().encode(key).length > 1024) {
+      throw new RangeError('threadKey must be at most 1024 UTF-8 bytes');
+    }
+    span.setAttribute('threadify.thread_key', key);
+  }
+
+  if (options && options.context !== undefined && options.context !== null) {
+    if (typeof options.context !== 'object' || Array.isArray(options.context)) {
+      throw new TypeError('context must be a plain object');
+    }
+    for (const [k, v] of Object.entries(options.context)) {
+      const key = String(k).trim();
+      if (!key || v === undefined || v === null) continue;
+      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+        span.setAttribute(`threadify.context.${key}`, v);
+      } else {
+        span.setAttribute(`threadify.context.${key}`, JSON.stringify(v));
+      }
+    }
+  }
+  return span;
+}
+
+/**
  * ThreadifySpanExporter - OpenTelemetry SpanExporter implementation
  * This hooks into OpenTelemetry and automatically translates Spans into Threadify Threads and Steps.
  */

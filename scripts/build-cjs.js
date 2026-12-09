@@ -69,6 +69,8 @@ module.exports = {
   Connection,
   ThreadInstance,
   Notification,
+  ThreadifySpanExporter,
+  mark,
   default: Threadify
 };
 `;

@@ -1,4 +1,5 @@
-export { Connection, ThreadInstance, Notification, ThreadifySpanExporter } from './index.js';
+export { Connection, ThreadInstance, Notification, ThreadifySpanExporter, mark } from './index.js';
+export type { MarkSpanOptions, MarkableSpan } from './index.js';
 import type { Connection, ThreadInstance, StepContext } from './index.js';
 
 export interface BrowserGrant {
@@ -20,20 +21,19 @@ export class ThreadifyBrowser {
   static autoCapture(options: BrowserAutoCaptureOptions): BrowserAutoCapture;
 }
 
+/** Records steps for elements marked with data-threadify-step; everything else is ignored. */
 export interface BrowserAutoCaptureOptions {
   thread: ThreadInstance;
   root?: Document | Element;
   events?: Array<'click' | 'submit' | 'change'>;
-  /** Explicitly mapped actions complete a step; other actions remain evidence. */
-  steps?: Record<string, string>;
   onError?: (error: Error) => void;
-  onRecorded?: (action: { name: string; step: string | null; context: StepContext; eventType: string; path: string; result: unknown }) => void;
+  onRecorded?: (action: { step: string; context: StepContext; eventType: string; path: string; result: unknown }) => void;
 }
 
 export class BrowserAutoCapture {
   constructor(options: BrowserAutoCaptureOptions);
-  scope(root: Element, options?: { include?: string[]; thread?: ThreadInstance; steps?: Record<string, string> }): () => void;
-  capture(name: string, context?: StepContext, options?: { eventType?: string; path?: string; eventId?: string }): Promise<{ classification: 'free_form' | 'substep' | 'mapped_step' | 'mapping_rejected'; mappedStep?: string; stepId?: string; message?: string }>;
+  /** Record a component's marked elements on its own thread. */
+  scope(root: Element, options?: { thread?: ThreadInstance }): () => void;
   stop(): void;
 }
 

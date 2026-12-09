@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ThreadifySpanExporter } from '../src/OtelSpanExporter.js';
+import { ThreadifySpanExporter, mark } from '../src/OtelSpanExporter.js';
+import { mark as markFromIndex } from '../src/index.js';
 
 const span = (attributes = {}, traceId = 'a'.repeat(32), resource = {}) => ({
   name: 'tool.call', attributes, resource: { attributes: resource },
@@ -257,4 +258,30 @@ test('TTL expiry checks entry identity so refreshed cache entries are never dele
  t.mock.timers.tick(60);
  assert.equal(exporter.traceThreadMap.has(traceId), false);
  assert.equal(exporter.explicitTargetTraces.has(traceId), false);
+});
+
+test('mark sets step name, optional threadKey, and threadify.context.* attributes', () => {
+ assert.equal(mark, markFromIndex);
+ const recorded = {};
+ const fakeSpan = { setAttribute(k, v) { recorded[k] = v; } };
+
+ const ret = mark(fakeSpan, 'charge_card', {
+  threadKey: 'order:42',
+  context: { amount: 50, currency: 'USD', retry: false, meta: { gateway: 'stripe' }, empty: undefined },
+ });
+ assert.equal(ret, fakeSpan);
+ assert.deepEqual(recorded, {
+  'threadify.step_name': 'charge_card',
+  'threadify.thread_key': 'order:42',
+  'threadify.context.amount': 50,
+  'threadify.context.currency': 'USD',
+  'threadify.context.retry': false,
+  'threadify.context.meta': '{"gateway":"stripe"}',
+ });
+
+ // Safely handles null/no-op spans.
+ assert.equal(mark(null, 'step'), null);
+ // Validates non-empty stepName and threadKey.
+ assert.throws(() => mark(fakeSpan, '  '), TypeError);
+ assert.throws(() => mark(fakeSpan, 'ok', { threadKey: '' }), TypeError);
 });

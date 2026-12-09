@@ -407,8 +407,6 @@ export class ThreadInstance {
    * @returns New ThreadStep instance
    */
   step(stepName: string, serviceName?: string): ThreadStep;
-  /** Capture browser action evidence without completing a business step. */
-  captureAction(name: string, context?: StepContext, options?: { eventType?: string; path?: string; eventId?: string }): Promise<{ classification: 'free_form' | 'substep' | 'mapped_step' | 'mapping_rejected'; mappedStep?: string; stepId?: string; message?: string }>;
   /**
    * Ask whether this step may run next. Runs the rulebook's `before` rules with
    * `options.context`; on "allowed" the step is reserved for this invocation
@@ -597,6 +595,23 @@ export class Connection {
    */
   createSpanExporter(options?: SpanExporterOptions): ThreadifySpanExporter;
 }
+
+export interface MarkSpanOptions {
+  /** Thread key used to correlate spans across traces and services (e.g. `order:123`). */
+  threadKey?: string;
+  /** Additional key/value context recorded on the Threadify step (`threadify.context.<k>`). */
+  context?: Record<string, unknown>;
+}
+
+export interface MarkableSpan {
+  setAttribute(key: string, value: string | number | boolean): unknown;
+}
+
+/**
+ * Mark an OpenTelemetry span as a Threadify step (`threadify.step_name`, optional
+ * `threadify.thread_key` and `threadify.context.*`).
+ */
+export function mark<T extends MarkableSpan>(span: T, stepName: string, options?: MarkSpanOptions): T;
 
 export interface SpanExporterOptions {
   /**

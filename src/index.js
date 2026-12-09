@@ -2,7 +2,7 @@ import WebSocket from 'ws';
 import { Connection, ThreadInstance, connectionClosedError } from './Thread.js';
 import { Notification } from './Notification.js';
 import { DataRetriever } from './DataRetriever.js';
-import { ThreadifySpanExporter } from './OtelSpanExporter.js';
+import { ThreadifySpanExporter, mark } from './OtelSpanExporter.js';
 import { engineEndpoints } from './Endpoints.js';
 
 /**
@@ -175,4 +175,4 @@ export class Threadify {
 export default Threadify;
 
 // Export classes for direct usage (DataRetriever is now internal)
-export { Connection, ThreadInstance, Notification, ThreadifySpanExporter };
+export { Connection, ThreadInstance, Notification, ThreadifySpanExporter, mark };

@@ -4,6 +4,12 @@ All notable changes to the Threadify SDK will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `mark(span, stepName, { threadKey, context })` marks an OpenTelemetry span as
+  a Threadify step (`threadify.step_name`, optional `threadify.thread_key` and
+  `threadify.context.*`). Marked spans are captured without ticking them in
+  Connectors -> OpenTelemetry. Also exported from the browser build.
+
 ### Changed (breaking)
 - `thread.can(stepName, { context, invocationId, timeout, signal })` now asks
   permission before a side effect. It runs the rulebook's `before` rules with
@@ -17,6 +23,14 @@ All notable changes to the Threadify SDK will be documented in this file.
   `THREADIFY_VALIDATION_UNAVAILABLE` otherwise.
 
 ### Removed
+- `thread.captureAction()` and `capture.capture()`. Browser steps are declared
+  in code: call `thread.step(name)` or mark the element with
+  `data-threadify-step`.
+- Auto capture of unmarked elements, the `steps` option and the `include` list
+  on `autoCapture()` / `capture.scope()`, and `data-threadify-action`. Auto
+  capture now only records elements marked with `data-threadify-step`;
+  `scope(root, { thread })` still binds a component to its own thread.
+- `recordBrowserAction` in browser grants.
 - `thread.should()`, `thread.next()` and `thread.waitForValidation()`. Use
   `thread.waitFor(stepName, { stepId })` in place of `waitForValidation`.
 - The `step_candidate` classification from `captureAction()`; the Engine never
