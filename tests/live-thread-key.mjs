@@ -19,20 +19,9 @@ try {
   const concurrent = await Promise.all(Array.from({ length: 8 }, (_, i) => (i % 2 ? a : b).thread(freeKey, { label: 'Agent session' })));
   assert.equal(new Set(concurrent.map(t => t.threadId)).size, 1);
   const free = concurrent[0];
-  const span = i => ({
-    name: 'tool', attributes: { 'threadify.thread_key': freeKey }, resource: { attributes: {} },
-    spanContext: () => ({ traceId: i.toString(16).padStart(32, '0'), spanId: i.toString(16).padStart(16, '0') }),
-    startTime: [Math.floor(Date.now()/1000), 0], endTime: [Math.floor(Date.now()/1000), 1000], events: [], status: { code: 1 },
-  });
-  const exporter = b.createSpanExporter();
-  const result = await new Promise(resolve => exporter.export([span(1), span(2)], resolve));
-  assert.equal(result.code, 0, result.error?.message);
   assert.equal((await b.thread(freeKey)).threadId, free.threadId);
   await free.complete('Session finished');
   await assert.rejects(b.thread(freeKey), /completed thread/);
   await assert.rejects(free.step('late').success(), /completed thread/);
-  const late = await new Promise(resolve => exporter.export([span(3)], resolve));
-  assert.equal(late.code, 1);
-  assert.match(late.error.message, /completed thread/);
   console.log(JSON.stringify({ threadId: free.threadId, threadKey: freeKey, contractThreadId: first.threadId }));
 } finally { a.ws.close(); b.ws.close(); }

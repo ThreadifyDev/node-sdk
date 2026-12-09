@@ -2,7 +2,6 @@ import { request, awaitDecision, waitError, invocationID, waitOptions, checkedVa
 import { ThreadStep } from './ThreadStep.js';
 import { Notification } from './Notification.js';
 import { DataRetriever, ArchivedThread, ArchivedStep } from './DataRetriever.js';
-import { ThreadifySpanExporter } from './OtelSpanExporter.js';
 
 /**
  * Rulebooks name thread events with a "$" ("$thread.completed"). Accept that
@@ -527,16 +526,6 @@ export class Connection {
       // Start after the current turn so continuations already queued can send.
       setTimeout(check, 0);
     });
-  }
-
-  /**
-   * Create an OpenTelemetry SpanExporter connected to this thread instance
-   * @param {Object} options - Exporter options
-   * @param {string[]} [options.refs=[]] - Array of attribute keys to map to Threadify refs
-   * @returns {ThreadifySpanExporter} - OTel SpanExporter instance
-   */
-  createSpanExporter(options = {}) {
-    return new ThreadifySpanExporter(this, options);
   }
 
   /**

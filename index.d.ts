@@ -587,64 +587,6 @@ export class Connection {
    * `timeout` ms (default 5000) to receive their replies first.
    */
   close(options?: CloseOptions): Promise<void>;
-
-  /**
-   * Create an OpenTelemetry SpanExporter connected to this thread instance
-   * @param options - Exporter options
-   * @returns OTel SpanExporter instance
-   */
-  createSpanExporter(options?: SpanExporterOptions): ThreadifySpanExporter;
-}
-
-export interface MarkSpanOptions {
-  /** Thread key used to correlate spans across traces and services (e.g. `order:123`). */
-  threadKey?: string;
-  /** Additional key/value context recorded on the Threadify step (`threadify.context.<k>`). */
-  context?: Record<string, unknown>;
-}
-
-export interface MarkableSpan {
-  setAttribute(key: string, value: string | number | boolean): unknown;
-}
-
-/**
- * Mark an OpenTelemetry span as a Threadify step (`threadify.step_name`, optional
- * `threadify.thread_key` and `threadify.context.*`).
- */
-export function mark<T extends MarkableSpan>(span: T, stepName: string, options?: MarkSpanOptions): T;
-
-export interface SpanExporterOptions {
-  /**
-   * Span attributes to copy onto the thread as references. A list keeps the
-   * attribute name; a map renames it: { 'customer.id': 'customer_id' }.
-   */
-  refs?: string[] | Record<string, string>;
-  /** Span names to drop. A trailing * matches a prefix. */
-  filters?: string[];
-  /** Group spans by workflow.run_id when no thread key is set (default: true) */
-  useWorkflowRunId?: boolean;
-}
-
-export class ThreadifySpanExporter {
-  /**
-   * Initialize the Threadify Span Exporter
-   * @param connection - An established Threadify Connection
-   * @param options - Configuration options
-   */
-  constructor(connection: Connection, options?: SpanExporterOptions);
-
-  /**
-   * Export batch of spans
-   * @param spans - Array of ReadableSpans
-   * @param resultCallback - Callback to execute on complete
-   */
-  export(spans: any[], resultCallback: (result: any) => void): void;
-
-  /** Force flush */
-  forceFlush(): Promise<void>;
-
-  /** Shutdown the exporter */
-  shutdown(): Promise<void>;
 }
 
 export class Threadify {

@@ -42,7 +42,6 @@
   "author": "Threadify Team",
   "license": "MIT",
   "dependencies": {
-    "@opentelemetry/api": "^1.7.0",
     "ws": "^8.14.2"
   },
   "engines": {

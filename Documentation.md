@@ -75,8 +75,8 @@ reject further writes and cannot be recreated under the same key.
 
 `start()` remains available for creating unkeyed threads. `join()` still accepts
 an internal ID or invitation. Ordinary business refs are not unique identities.
-For telemetry, use `threadify.thread_key` with the same application key; see
-[OTel correlation](OTEL_CORRELATION.md).
+For OpenTelemetry spans, use the standalone `threadify-otel` collector binary
+(`threadify otel install`) with `threadify.thread_key`.
 
 ## Core Concepts
 
@@ -685,49 +685,9 @@ connection.onViolation('order_placed', async (notification) => {
 
 ---
 
-## OpenTelemetry Exporter
+## OpenTelemetry
 
-Threadify provides an OpenTelemetry SpanExporter that automatically sends OTel spans to Threadify as steps.
-
-### Setup
-
-```javascript
-import { trace } from '@opentelemetry/api';
-import { BasicTracerProvider, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
-import { Threadify } from '@threadify/sdk';
-
-const connection = await Threadify.connect('https://threadify.example.com', 'api-key', 'checkout-service');
-
-// Create exporter
-const exporter = connection.createSpanExporter({ refs: ['order.id'] });
-
-// Register with OTel
-const provider = new BasicTracerProvider();
-provider.addSpanProcessor(new SimpleSpanProcessor(exporter));
-trace.setGlobalTracerProvider(provider);
-```
-
-### Options
-
-- **`refs`** (string[]): OTel attribute keys to extract as Threadify refs
-- **`filters`** (string[]): Span names to drop. Supports exact match or prefix wildcard with `*`
-
-### Filtering Spans
-
-Use `filters` to prevent noisy spans from being exported:
-
-```javascript
-const exporter = connection.createSpanExporter({
-  refs: ['order.id'],
-  filters: ['invoke_llm', 'adk.before*', 'llm.*']
-});
-```
-
-**Filter patterns:**
-
-- `"invoke_llm"` — exact match, drops spans named exactly `invoke_llm`
-- `"adk.before*"` — prefix wildcard, drops any span starting with `adk.before`
-- `"llm.*"` — prefix wildcard, drops any span starting with `llm.`
+OpenTelemetry ingestion is handled by the standalone [`threadify-otel`](https://docs.threadify.dev/opentelemetry) collector binary (`threadify otel install`) rather than an in-SDK exporter. Set `threadify.step_name` and optional `threadify.thread_key` attributes on spans using your standard OpenTelemetry SDK and point your OTLP exporter at `threadify-otel`.
 
 ---
 

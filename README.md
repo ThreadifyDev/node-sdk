@@ -161,8 +161,8 @@ reservation is open, another caller's `can()` for the same step waits. Call
 `success('', { waitFor: true })` report timed out.
 
 See [docs.threadify.dev](https://docs.threadify.dev) for contracts, joining
-threads, the Data Retrieval API, real-time notifications, the OpenTelemetry
-exporter, and step waits.
+threads, the Data Retrieval API, real-time notifications, standalone
+OpenTelemetry bridging (`threadify-otel`), and step waits.
 
 ## Support
 

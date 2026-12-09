@@ -54,18 +54,6 @@ test('sync reporting never treats duplicate as a validated event',async t=>{
 });
 
 
-test('OTel exporter correlates an invocation without duplicating it into business content',async t=>{
- const {ThreadifySpanExporter}=await import('../src/OtelSpanExporter.js');
- let recorded;
- const {thread,connection}=fixture(t,(q,send)=>{recorded=q;send({stepId:'span-event'});});
- const exporter=new ThreadifySpanExporter(connection);
- exporter._getOrStartThread=async()=>thread;
- await exporter._processSpan({name:'charge',attributes:{'threadify.invocation_id':'invocation-123','threadify.context.amount':10},parentSpanId:'parent',spanContext:()=>({traceId:'trace',spanId:'span'}),status:{code:1},events:[]});
- // Span retries deduplicate by trace/span identity; the invocation is a separate permission reference.
- assert.equal(recorded.invocationId,'invocation-123');assert.equal(recorded.idempotencyKey,'otel:trace:span');assert.equal(recorded.context.amount,'10');assert.equal(recorded.context['threadify.invocation_id'],undefined);
-});
-
-
 test('validation timeout retains the acknowledged event ID and cleans listeners',async t=>{
  const {thread,connection}=fixture(t,(q,send)=>{assert.equal(q.action,'recordThreadEvent');send({stepId:'recorded-event',validation:{decision:'timed_out',stepId:'recorded-event'}});});
  await assert.rejects(thread.step('charge').success('',{waitFor:true,timeout:30}),e=>e.code==='THREADIFY_WAIT_TIMEOUT'&&e.stepId==='recorded-event');
