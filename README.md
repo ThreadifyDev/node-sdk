@@ -160,7 +160,7 @@ reservation is open, another caller's `can()` for the same step waits. Call
 `{ stepId }` to wait on one exact event, for example `error.stepId` after a
 `success('', { waitFor: true })` report timed out.
 
-See [docs.threadify.dev](https://docs.threadify.dev) for contracts, joining
+See [docs.threadify.dev](https://docs.threadify.dev) for rulebooks, joining
 threads, the Data Retrieval API, real-time notifications, standalone
 OpenTelemetry bridging (`threadify-otel`), and step waits.
 

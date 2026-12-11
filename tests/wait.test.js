@@ -9,7 +9,7 @@ function fixture(t, respond) {
  ws.send=raw=>{const q=JSON.parse(raw);setImmediate(()=>respond(q,body=>send(q,body),send));};
  const connection=new Connection(ws,'key','test');connection.isConnected=true;
  t.after(()=>ws.emit('close',1000,Buffer.alloc(0)));
- return {thread:new ThreadInstance(connection,'thread-a','contract','processor','owner',{}),connection,ws};
+ return {thread:new ThreadInstance(connection,'thread-a','rulebook','processor','owner',{}),connection,ws};
 }
 test('can waits for eligibility and attaches its invocation to the next report',async t=>{
  let requests=0;

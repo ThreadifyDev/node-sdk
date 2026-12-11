@@ -11,6 +11,14 @@ All notable changes to the Threadify SDK will be documented in this file.
   Connectors -> OpenTelemetry. Also exported from the browser build.
 
 ### Changed (breaking)
+- "Contract" is now "rulebook" everywhere, with no aliases. Requires an Engine
+  with the same rename.
+  - The `contract` thread option (on `thread()` and `record()`'s `thread`
+    defaults) is now `rulebook`.
+  - `contractId`, `contractName` and `contractVersion` on threads,
+    notifications and query results are now `rulebookId`, `rulebookName` and
+    `rulebookVersion`.
+  - `getContractId()` is now `getRulebookId()`.
 - `thread.can(stepName, { context, invocationId, timeout, signal })` now asks
   permission before a side effect. It runs the rulebook's `before` rules with
   `context` and, when allowed, reserves the step for this invocation until it's

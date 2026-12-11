@@ -23,9 +23,9 @@ function referencePair(refs) {
 // GraphQL Fragments for reusability
 const THREAD_FIELDS = `
   id
-  contractId
-  contractName
-  contractVersion
+  rulebookId
+  rulebookName
+  rulebookVersion
   ownerId
   companyId
   status
@@ -99,9 +99,9 @@ const VALIDATION_RESULT_FIELDS = `
 export class ArchivedThread {
   constructor(threadData, graphqlClient) {
     this.id = threadData.id;
-    this.contractId = threadData.contractId;
-    this.contractName = threadData.contractName;
-    this.contractVersion = threadData.contractVersion;
+    this.rulebookId = threadData.rulebookId;
+    this.rulebookName = threadData.rulebookName;
+    this.rulebookVersion = threadData.rulebookVersion;
     this.ownerId = threadData.ownerId;
     this.companyId = threadData.companyId;
     this.status = threadData.status;

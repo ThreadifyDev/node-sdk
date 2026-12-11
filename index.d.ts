@@ -84,8 +84,8 @@ export interface ThreadCreationOptions {
   role?: string;
   refs?: ThreadRefs;
   label?: string;
-  /** Used only at creation; a conflicting contract on resume is rejected. */
-  contract?: string;
+  /** Used only at creation; a conflicting rulebook on resume is rejected. */
+  rulebook?: string;
   serviceName?: string;
   tags?: string[];
 }
@@ -93,8 +93,8 @@ export interface ThreadCreationOptions {
 /** Creation defaults for record(); resuming keeps the thread's stored metadata. */
 export interface RecordThreadOptions {
   label?: string;
-  /** Used only at creation; a conflicting contract on resume is rejected. */
-  contract?: string;
+  /** Used only at creation; a conflicting rulebook on resume is rejected. */
+  rulebook?: string;
   role?: string;
   refs?: ThreadRefs;
   tags?: string[];
@@ -127,9 +127,9 @@ export interface CloseOptions {
 
 export interface ArchivedThreadData {
   id: string;
-  contractId: string;
-  contractName: string;
-  contractVersion: string;
+  rulebookId: string;
+  rulebookName: string;
+  rulebookVersion: string;
   ownerId: string;
   companyId: string;
   status: string;
@@ -210,9 +210,9 @@ export class ArchivedStep {
 
 export class ArchivedThread {
   readonly id: string;
-  readonly contractId: string;
-  readonly contractName: string;
-  readonly contractVersion: string;
+  readonly rulebookId: string;
+  readonly rulebookName: string;
+  readonly rulebookVersion: string;
   readonly ownerId: string;
   readonly companyId: string;
   readonly status: string;
@@ -250,9 +250,9 @@ export class ArchivedThread {
     status?: StepStatus;
   }): Promise<{
     id: string;
-    contractId: string;
-    contractName: string;
-    contractVersion: string;
+    rulebookId: string;
+    rulebookName: string;
+    rulebookVersion: string;
     ownerId: string;
     companyId: string;
     status: string;
@@ -389,12 +389,12 @@ export class ThreadInstance {
   readonly id: string;
   readonly threadKey?: string;
   readonly label?: string;
-  readonly contractName?: string | null;
-  readonly contractVersion?: number | null;
+  readonly rulebookName?: string | null;
+  readonly rulebookVersion?: number | null;
   readonly refs: ThreadRefs;
   readonly tags: string[];
-  /** Contract ID */
-  readonly contractId: string | null;
+  /** Rulebook ID */
+  readonly rulebookId: string | null;
   /** User's business role in this thread */
   readonly role?: string;
   /** User's runtime access level in this thread (external/observer/participant/owner) */
@@ -444,7 +444,7 @@ export class ThreadInstance {
   inviteParty(options: InvitePartyOptions): Promise<InvitePartyResponse>;
 
   /**
-   * Cancel the thread. Use this when a run without a contract is abandoned.
+   * Cancel the thread. Use this when a run without a rulebook is abandoned.
    * @param reason - Optional reason (string) or data object
    * @example
    * await thread.cancel('Order cancelled by customer');
@@ -453,7 +453,7 @@ export class ThreadInstance {
 
   /**
    * Mark the thread as completed on the server
-   * Useful for threads without contracts
+   * Useful for threads without rulebooks
    * Requires appropriate permissions (owner or participant with thread.close permission)
    * @param reason - Optional reason for completion (string) or data object
    * @returns Promise resolving to completion response
@@ -491,11 +491,11 @@ export class Connection {
    * Start a new thread
    * @deprecated Use thread(threadKey, options) to create or resume.
    * @param label - Optional label for the thread
-   * @param contractName - Contract name (optional for non-contract workflows)
+   * @param rulebookName - Rulebook name (optional for free-form workflows)
    * @param options - Additional options (serviceName, refs)
    * @returns Promise resolving to new ThreadInstance
    */
-  start(label?: string, contractName?: string | null, options?: { serviceName?: string; refs?: ThreadRefs; tags?: string[] }): Promise<ThreadInstance>;
+  start(label?: string, rulebookName?: string | null, options?: { serviceName?: string; refs?: ThreadRefs; tags?: string[] }): Promise<ThreadInstance>;
   start(label: string, options: { serviceName?: string; refs?: ThreadRefs; tags?: string[] }): Promise<ThreadInstance>;
 
   /**
@@ -551,12 +551,12 @@ export class Connection {
    * @param event - Event pattern:
    *   - 'step.success' - Step executed successfully
    *   - 'step.failed' - Step execution failed
-   *   - 'rule.violated' - Contract validation violated
-   *   - 'rule.passed' - Contract validation passed
+   *   - 'rule.violated' - A rule failed
+   *   - 'rule.passed' - A rule passed
    *   - 'step.*' - All step execution events
    *   - 'rule.*' - All validation events
    *   - '*' - All events
-   * @param stepIdentifier - Step name or "contractName@stepName"
+   * @param stepIdentifier - Step name or "rulebookName@stepName"
    * @param handler - Notification handler function
    * @returns Connection instance for chaining
    * @example
@@ -577,7 +577,7 @@ export class Connection {
   /**
    * Unsubscribe from notification events
    * @param event - Event pattern to unsubscribe from
-   * @param stepIdentifier - Step name or "contractName@stepName"; omit for thread-level events
+   * @param stepIdentifier - Step name or "rulebookName@stepName"; omit for thread-level events
    * @returns Connection instance for chaining
    */
   unsubscribe(event: string, stepIdentifier?: string): Connection;
@@ -631,8 +631,8 @@ export class Notification {
   readonly threadId: string;
   readonly stepId?: string;
   readonly stepName: string;
-  /** Contract name; empty for threads without a contract */
-  readonly contractName: string;
+  /** Rulebook name; empty for threads without a rulebook */
+  readonly rulebookName: string;
   /** 'passed', 'violated' or 'none' */
   readonly status: string;
   /** 'success', 'failed' or 'error' */

@@ -2,18 +2,18 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { Threadify } from '../src/index.js';
-const { THREADIFY_ENGINE_URL: engineUrl, THREADIFY_API_KEY: apiKey, THREADIFY_CONTRACT: contract } = process.env;
+const { THREADIFY_ENGINE_URL: engineUrl, THREADIFY_API_KEY: apiKey, THREADIFY_RULEBOOK: rulebook } = process.env;
 const a = await Threadify.connect(engineUrl, apiKey, 'worker-service');
 const b = await Threadify.connect(engineUrl, apiKey, 'worker-service');
 const session = randomUUID();
 try {
-  const first = await a.thread(session, { label: 'Contract session', contract, refs: { customerId: 'customer-1' } });
+  const first = await a.thread(session, { label: 'Rulebook session', rulebook, refs: { customerId: 'customer-1' } });
   const resumed = await b.thread(session);
   assert.equal(resumed.threadId, first.threadId);
-  assert.equal(resumed.contractName, contract);
-  assert.equal(resumed.contractVersion, 1);
+  assert.equal(resumed.rulebookName, rulebook);
+  assert.equal(resumed.rulebookVersion, 1);
   assert.equal(resumed.refs.customerId, 'customer-1');
-  await assert.rejects(b.thread(session, { contract: 'wrong-contract' }), /contract conflicts/);
+  await assert.rejects(b.thread(session, { rulebook: 'wrong-rulebook' }), /rulebook conflicts/);
   await resumed.step('received').idempotencyKey('first-turn').success();
   const freeKey = randomUUID();
   const concurrent = await Promise.all(Array.from({ length: 8 }, (_, i) => (i % 2 ? a : b).thread(freeKey, { label: 'Agent session' })));
@@ -23,5 +23,5 @@ try {
   await free.complete('Session finished');
   await assert.rejects(b.thread(freeKey), /completed thread/);
   await assert.rejects(free.step('late').success(), /completed thread/);
-  console.log(JSON.stringify({ threadId: free.threadId, threadKey: freeKey, contractThreadId: first.threadId }));
+  console.log(JSON.stringify({ threadId: free.threadId, threadKey: freeKey, rulebookThreadId: first.threadId }));
 } finally { a.ws.close(); b.ws.close(); }

@@ -29,7 +29,7 @@ for (const [format, ConnectionClass] of [['ESM', Connection], ['CommonJS', requi
     const { connection, sent } = fixture(t, (q, send) => send({ threadId: 'thread-1', threadKey: q.threadKey, stepId: 'step-1' }));
     const result = await connection.record(' minion-focus:start ', 'start', {
       context: { durationMs: 12, ok: true }, message: 'done',
-      thread: { label: 'minion-focus start', contract: 'focus:2', role: 'runner', refs: { user: 'u1' }, tags: ['cli'] },
+      thread: { label: 'minion-focus start', rulebook: 'focus:2', role: 'runner', refs: { user: 'u1' }, tags: ['cli'] },
     });
     assert.equal(sent.length, 1, 'no separate thread() round trip');
     const [q] = sent;
@@ -41,7 +41,7 @@ for (const [format, ConnectionClass] of [['ESM', Connection], ['CommonJS', requi
     assert.equal(q.serviceName, 'minion-focus');
     assert.deepEqual(q.context, { durationMs: '12', ok: 'true' });
     assert.equal(q.threadify_metadata.message, 'done');
-    assert.deepEqual(q.thread, { label: 'minion-focus start', contractName: 'focus:2', role: 'runner', refs: { user: 'u1' }, tags: ['cli'] });
+    assert.deepEqual(q.thread, { label: 'minion-focus start', rulebookName: 'focus:2', role: 'runner', refs: { user: 'u1' }, tags: ['cli'] });
     assert.ok(q.requestId, 'responses are correlated by request ID');
     assert.equal(result.threadId, 'thread-1');
     assert.equal(result.threadKey, 'minion-focus:start');
@@ -88,7 +88,7 @@ for (const [format, ConnectionClass] of [['ESM', Connection], ['CommonJS', requi
     for (const name of [undefined, '', ' ']) await assert.rejects(connection.record('k', name), TypeError);
     await assert.rejects(connection.record('k', 's', { status: 'skipped' }), TypeError);
     await assert.rejects(connection.record('k', 's', { stauts: 'success' }), /Unknown record option/);
-    await assert.rejects(connection.record('k', 's', { thread: { contractName: 'x' } }), /Unknown thread option/);
+    await assert.rejects(connection.record('k', 's', { thread: { rulebookName: 'x' } }), /Unknown thread option/);
     await assert.rejects(connection.record('k', 's', { thread: { refs: { a: 1 } } }), TypeError);
     connection._browserSession = true;
     await assert.rejects(connection.record('k', 's'), /not available in browser sessions/);

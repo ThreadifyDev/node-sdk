@@ -32,7 +32,7 @@ test('join registers joined ThreadInstance in connection.threads, reuses existin
     requestId: sent[0].requestId,
     status: 'success',
     threadId: 'thread-same-team',
-    contractId: 'contract-1',
+    rulebookId: 'rulebook-1',
     role: 'supplier',
     accessLevel: 'participant'
   })));
@@ -51,7 +51,7 @@ test('join registers joined ThreadInstance in connection.threads, reuses existin
     requestId: sent[1].requestId,
     status: 'success',
     threadId: 'thread-same-team',
-    contractId: 'contract-1',
+    rulebookId: 'rulebook-1',
     role: 'observer',
     accessLevel: 'observer'
   })));

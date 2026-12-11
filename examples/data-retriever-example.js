@@ -21,7 +21,7 @@ async function main() {
     const thread = await connection.getThread('thread-123');
     console.log('Thread ID:', thread.id);
     console.log('Status:', thread.status);
-    console.log('Contract:', thread.contractName);
+    console.log('Rulebook:', thread.rulebookName);
     console.log('Started:', thread.startedAt);
     console.log('Completed:', thread.completedAt);
     console.log('');
@@ -185,7 +185,7 @@ async function main() {
     
     console.log(`Found ${threads.length} threads for customer:`);
     threads.forEach(thread => {
-      console.log(`  - ${thread.id}: ${thread.status} (${thread.contractName})`);
+      console.log(`  - ${thread.id}: ${thread.status} (${thread.rulebookName})`);
     });
     console.log('');
   } catch (error) {

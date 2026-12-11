@@ -121,8 +121,8 @@ export class Connection {
 
   /**
    * Create or resume a thread by its application-owned key.
-   * Options describe creation defaults. Resuming preserves the stored contract
-   * version, label and refs; an explicitly conflicting contract is rejected.
+   * Options describe creation defaults. Resuming preserves the stored rulebook
+   * version, label and refs; an explicitly conflicting rulebook is rejected.
    */
   async thread(threadKey, options = {}) {
     if (typeof threadKey !== 'string' || !threadKey.trim()) {
@@ -135,11 +135,11 @@ export class Connection {
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
       throw new TypeError('thread options must be an object');
     }
-    const allowedOptions = new Set(['label', 'contract', 'serviceName', 'role', 'refs', 'tags']);
+    const allowedOptions = new Set(['label', 'rulebook', 'serviceName', 'role', 'refs', 'tags']);
     for (const name of Object.keys(options)) {
       if (!allowedOptions.has(name)) throw new TypeError(`Unknown thread option: ${name}`);
     }
-    for (const name of ['label', 'contract', 'serviceName', 'role']) {
+    for (const name of ['label', 'rulebook', 'serviceName', 'role']) {
       if (options[name] !== undefined && (typeof options[name] !== 'string' || !options[name].trim())) {
         throw new TypeError(`${name} must be a non-empty string when supplied`);
       }
@@ -154,7 +154,7 @@ export class Connection {
     if (!this.isConnected) throw new Error('Not connected. Call Threadify.connect() first.');
     const response = await request(this, {
       action: 'thread', threadKey,
-      label: options.label, contractName: options.contract,
+      label: options.label, rulebookName: options.rulebook,
       serviceName: options.serviceName || this.serviceName,
       refs: options.refs, tags: options.tags, role: options.role,
     });
@@ -162,11 +162,11 @@ export class Connection {
       throw new Error('Engine returned an invalid thread identity');
     }
     const thread = this.threads.get(response.threadId) ||
-      new ThreadInstance(this, response.threadId, response.contractId || null, null, null, response.refs || {});
+      new ThreadInstance(this, response.threadId, response.rulebookId || null, null, null, response.refs || {});
     Object.assign(thread, {
       threadKey: response.threadKey, label: response.label || '',
-      contractId: response.contractId || null, contractName: response.contractName || null,
-      contractVersion: response.contractVersion ?? null,
+      rulebookId: response.rulebookId || null, rulebookName: response.rulebookName || null,
+      rulebookVersion: response.rulebookVersion ?? null,
       refs: response.refs || {}, tags: response.tags || [],
     });
     this.threads.set(response.threadId, thread);
@@ -187,7 +187,7 @@ export class Connection {
    * @param {string|Object} [options.message] - Message or data, as for step.success()
    * @param {string} [options.idempotencyKey] - Defaults to the step name + context hash
    * @param {string} [options.serviceName] - Defaults to the connection's service name
-   * @param {Object} [options.thread] - Creation defaults: label, contract, role, refs, tags
+   * @param {Object} [options.thread] - Creation defaults: label, rulebook, role, refs, tags
    * @param {boolean} [options.waitFor] - Wait for validation, as for step.success()
    * @param {number} [options.timeout] - Response deadline in ms (default 10000)
    * @param {AbortSignal} [options.signal]
@@ -219,11 +219,11 @@ export class Connection {
     if (!threadOptions || typeof threadOptions !== 'object' || Array.isArray(threadOptions)) {
       throw new TypeError('thread options must be an object');
     }
-    const allowedThread = new Set(['label', 'contract', 'role', 'refs', 'tags']);
+    const allowedThread = new Set(['label', 'rulebook', 'role', 'refs', 'tags']);
     for (const name of Object.keys(threadOptions)) {
       if (!allowedThread.has(name)) throw new TypeError(`Unknown thread option: ${name}`);
     }
-    for (const name of ['label', 'contract', 'role']) {
+    for (const name of ['label', 'rulebook', 'role']) {
       if (threadOptions[name] !== undefined && (typeof threadOptions[name] !== 'string' || !threadOptions[name].trim())) {
         throw new TypeError(`${name} must be a non-empty string when supplied`);
       }
@@ -247,7 +247,7 @@ export class Connection {
     step._finalize(status, options.message ?? '');
     const { threadId: _unused, ...event } = step.event;
     const thread = {
-      label: threadOptions.label, contractName: threadOptions.contract, role: threadOptions.role,
+      label: threadOptions.label, rulebookName: threadOptions.rulebook, role: threadOptions.role,
       refs: threadOptions.refs, tags: threadOptions.tags,
     };
     const hasThreadOptions = Object.values(thread).some(value => value !== undefined);
@@ -299,12 +299,12 @@ export class Connection {
    * Start a new thread (returns a ThreadInstance)
    * @deprecated Use connection.thread(threadKey, options) to create or resume.
    * @param {...any} args - Variable arguments:
-   *   - start() - Non-contract workflow
-   *   - start(label) - Non-contract with label
-   *   - start(label, { serviceName, refs }) - Non-contract with options
-   *   - start(label, contractName) - Contract workflow
-   *   - start(label, contractName, { serviceName, refs }) - Contract with options
-   *   - start(label, null, { serviceName, refs }) - Non-contract with options (explicit)
+   *   - start() - Free-form workflow
+   *   - start(label) - Free-form with label
+   *   - start(label, { serviceName, refs }) - Free-form with options
+   *   - start(label, rulebookName) - Rulebook workflow
+   *   - start(label, rulebookName, { serviceName, refs }) - Rulebook with options
+   *   - start(label, null, { serviceName, refs }) - Free-form with options (explicit)
    * @returns {Promise<ThreadInstance>} - Returns a ThreadInstance for fluent API
    */
   async start(...args) {
@@ -312,39 +312,39 @@ export class Connection {
       throw new Error('Not connected. Call Threadify.connect() first.');
     }
 
-    let contractName = null;
+    let rulebookName = null;
     let serviceName = null;
     let options = {};
 
     if (args.length === 0) {
-      // start() -> non-contract
+      // start() -> free-form
     } else if (args.length === 1) {
-      // start(label) -> non-contract with label
+      // start(label) -> free-form with label
       options = { label: args[0] };
     } else if (args.length === 2) {
       if (typeof args[1] === 'object' && args[1] !== null) {
-        // start(label, { serviceName, refs }) -> non-contract with options
+        // start(label, { serviceName, refs }) -> free-form with options
         options = { label: args[0], ...args[1] };
         serviceName = args[1].serviceName || null;
       } else if (typeof args[1] === 'string') {
-        // start(label, contractName) -> contract
+        // start(label, rulebookName) -> rulebook
         options = { label: args[0] };
-        contractName = args[1];
+        rulebookName = args[1];
       } else {
-        throw new Error('Second argument must be a contract name (string) or options (object)');
+        throw new Error('Second argument must be a rulebook name (string) or options (object)');
       }
     } else if (args.length === 3) {
-      // start(label, contractName|null, { serviceName, refs })
+      // start(label, rulebookName|null, { serviceName, refs })
       options = { label: args[0], ...args[2] };
-      contractName = args[1] || null;
+      rulebookName = args[1] || null;
       serviceName = args[2] ? args[2].serviceName : null;
     } else {
-      throw new Error('Invalid arguments. Use start(), start(label), start(label, options), start(label, contractName), or start(label, contractName, options)');
+      throw new Error('Invalid arguments. Use start(), start(label), start(label, options), start(label, rulebookName), or start(label, rulebookName, options)');
     }
 
     // Validate parameters
-    if (contractName && typeof contractName !== 'string') {
-      throw new Error('Contract name must be a string');
+    if (rulebookName && typeof rulebookName !== 'string') {
+      throw new Error('Rulebook name must be a string');
     }
     if (serviceName && typeof serviceName !== 'string') {
       throw new Error('Service name must be a string');
@@ -361,7 +361,7 @@ export class Connection {
     return new Promise((resolve, reject) => {
       const message = {
         action: 'startThread',
-        contractName,
+        rulebookName,
         refs: {
           serviceName: serviceName || this.serviceName
         }
@@ -382,8 +382,8 @@ export class Connection {
         message.tags = options.tags;
       }
 
-      // Only include role for contract-based workflows
-      if (contractName) {
+      // Only include role for rulebook-based workflows
+      if (rulebookName) {
         // Extract role from service name (e.g., "merchant-service" -> "merchant")
         const effectiveServiceName = serviceName || this.serviceName;
         message.role = effectiveServiceName ? effectiveServiceName.replace(/-service$/, '') : 'participant';
@@ -394,10 +394,10 @@ export class Connection {
         this._debugLog('[start] Response handler called with:', data.action, data.status);
         if (data.action === 'startThread') {
           if (data.status === 'success') {
-            const threadInstance = new ThreadInstance(this, data.threadId, contractName, null, null, {});
+            const threadInstance = new ThreadInstance(this, data.threadId, rulebookName, null, null, {});
             threadInstance.threadKey = data.threadKey;
-            threadInstance.contractName = data.contractName || contractName;
-            threadInstance.contractVersion = data.contractVersion ?? null;
+            threadInstance.rulebookName = data.rulebookName || rulebookName;
+            threadInstance.rulebookVersion = data.rulebookVersion ?? null;
             threadInstance.label = data.label || options.label || '';
             threadInstance.refs = data.refs || {};
             threadInstance.tags = (options && Array.isArray(options.tags)) ? [...options.tags] : [];
@@ -622,11 +622,11 @@ export class Connection {
   }
 
   /**
-   * Get contract ID
-   * @returns {string|null} - Current contract ID
+   * Get rulebook ID
+   * @returns {string|null} - Current rulebook ID
    */
-  getContractId() {
-    return this.contractId;
+  getRulebookId() {
+    return this.rulebookId;
   }
 
   /**
@@ -952,17 +952,17 @@ export class Connection {
    */
   _triggerHandlers(eventPattern, notification) {
     const stepName = notification.stepName;
-    const contractName = notification.contractName;
+    const rulebookName = notification.rulebookName;
 
     // Build possible handler keys to check
     const keysToCheck = [];
 
-    // 1. Exact match: "event:contract@stepName"
-    if (contractName) {
-      keysToCheck.push(`${eventPattern}:${contractName}@${stepName}`);
+    // 1. Exact match: "event:rulebook@stepName"
+    if (rulebookName) {
+      keysToCheck.push(`${eventPattern}:${rulebookName}@${stepName}`);
     }
 
-    // 2. Wildcard contract: "event:stepName"
+    // 2. Wildcard rulebook: "event:stepName"
     keysToCheck.push(`${eventPattern}:${stepName}`);
 
     // 3. Wildcard type: "source.*:stepName" (e.g., "step.*:order_placed")
@@ -1084,9 +1084,9 @@ export class Connection {
 
     const existing = this.threads.get(data.threadId);
     if (existing) {
-      if (data.contractId !== undefined) existing.contractId = data.contractId;
-      if (data.contractName !== undefined) existing.contractName = data.contractName;
-      if (data.contractVersion !== undefined) existing.contractVersion = data.contractVersion;
+      if (data.rulebookId !== undefined) existing.rulebookId = data.rulebookId;
+      if (data.rulebookName !== undefined) existing.rulebookName = data.rulebookName;
+      if (data.rulebookVersion !== undefined) existing.rulebookVersion = data.rulebookVersion;
       if (data.label !== undefined) existing.label = data.label;
       if (data.threadKey !== undefined) existing.threadKey = data.threadKey;
       if (data.role !== undefined) existing.role = data.role;
@@ -1098,13 +1098,13 @@ export class Connection {
     const threadInstance = new ThreadInstance(
       this,
       data.threadId,
-      data.contractId,
+      data.rulebookId,
       data.role,
       data.accessLevel,
       data.refs || null
     );
-    if (data.contractName !== undefined) threadInstance.contractName = data.contractName;
-    if (data.contractVersion !== undefined) threadInstance.contractVersion = data.contractVersion;
+    if (data.rulebookName !== undefined) threadInstance.rulebookName = data.rulebookName;
+    if (data.rulebookVersion !== undefined) threadInstance.rulebookVersion = data.rulebookVersion;
     if (data.label !== undefined) threadInstance.label = data.label;
     if (data.threadKey !== undefined) threadInstance.threadKey = data.threadKey;
     this.threads.set(data.threadId, threadInstance);
@@ -1116,11 +1116,11 @@ export class Connection {
  * ThreadInstance - Represents a specific thread with its own context
  */
 export class ThreadInstance {
-  constructor(connection, threadId, contractId, role, accessLevel, refs) {
+  constructor(connection, threadId, rulebookId, role, accessLevel, refs) {
     this.connection = connection;
     this.threadId = threadId;
     this.id = threadId; // Alias for backward compatibility
-    this.contractId = contractId;
+    this.rulebookId = rulebookId;
     this.role = role;
     this.accessLevel = accessLevel;
     this.refs = refs;
@@ -1155,11 +1155,11 @@ export class ThreadInstance {
   }
 
   /**
-   * Get contract ID
-   * @returns {string|null} - Contract ID or null for non-contract workflows
+   * Get rulebook ID
+   * @returns {string|null} - Rulebook ID or null for free-form workflows
    */
-  getContractId() {
-    return this.contractId;
+  getRulebookId() {
+    return this.rulebookId;
   }
 
   /**
@@ -1182,7 +1182,7 @@ export class ThreadInstance {
   /**
    * Create an invitation token for this thread
    * @param {Object} options - Invitation options
-   * @param {string} options.role - Required business/contract role (e.g., "supplier", "merchant")
+   * @param {string} options.role - Required business/rulebook role (e.g., "supplier", "merchant")
    * @param {string} [options.accessLevel=Threadify.FOR_EXTERNAL] - Optional access level. Use Threadify.FOR_EXTERNAL (default), Threadify.FOR_OBSERVER, or Threadify.FOR_PARTICIPANT.
    * @param {string} [options.expiresIn="24h"] - Optional expiry duration
    * @returns {Promise<Object>} - Invitation response with token and metadata
@@ -1350,7 +1350,7 @@ export class ThreadInstance {
 
   /**
    * Mark the thread as completed on the server
-   * For contract-linked threads, this will be rejected unless terminal state is reached
+   * For rulebook-linked threads, this will be rejected unless terminal state is reached
    * @param {string|Object} reason - Optional reason for completion (string) or data object
    * @returns {Promise<Object>} - Server response
    */

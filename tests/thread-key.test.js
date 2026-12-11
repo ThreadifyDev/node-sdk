@@ -20,27 +20,27 @@ for (const [format, ConnectionClass] of [['ESM', Connection], ['CommonJS', requi
     return connection;
   }
 
-  test(`${format}: keyed creation and key-only resume load stored contract metadata`, async t => {
+  test(`${format}: keyed creation and key-only resume load stored rulebook metadata`, async t => {
     const requests = [];
     const connection = fixture(t, (q, send) => {
       requests.push(q);
-      send({ threadId: 'internal', threadKey: q.threadKey, label: 'Session', contractId: 'contract-uuid', contractName: 'agent', contractVersion: 3, refs: { customerId: 'customer' }, tags: ['agent'] });
+      send({ threadId: 'internal', threadKey: q.threadKey, label: 'Session', rulebookId: 'rulebook-uuid', rulebookName: 'agent', rulebookVersion: 3, refs: { customerId: 'customer' }, tags: ['agent'] });
     });
-    const first = await connection.thread(' session ', { label: 'Session', contract: 'agent:3', role: 'processor', refs: { customerId: 'customer' }, tags: ['agent'] });
+    const first = await connection.thread(' session ', { label: 'Session', rulebook: 'agent:3', role: 'processor', refs: { customerId: 'customer' }, tags: ['agent'] });
     const resumed = await connection.thread('session');
     assert.equal(first, resumed, 'preserve notification handlers and pending grants on the same connection');
     assert.equal(resumed.threadKey, 'session');
     assert.equal(resumed.threadId, 'internal');
-    assert.equal(resumed.contractName, 'agent');
-    assert.equal(resumed.contractVersion, 3);
-    assert.equal(resumed.contractId, 'contract-uuid');
+    assert.equal(resumed.rulebookName, 'agent');
+    assert.equal(resumed.rulebookVersion, 3);
+    assert.equal(resumed.rulebookId, 'rulebook-uuid');
     assert.deepEqual(resumed.refs, { customerId: 'customer' });
     assert.equal(typeof resumed.step('tool').success, 'function');
     assert.equal(requests[0].action, 'thread');
-    assert.equal(requests[0].contractName, 'agent:3');
+    assert.equal(requests[0].rulebookName, 'agent:3');
     assert.equal(requests[0].role, 'processor');
     assert.equal(requests[0].serviceName, 'agent-service');
-    assert.equal(requests[1].contractName, undefined);
+    assert.equal(requests[1].rulebookName, undefined);
     assert.equal(requests[1].refs, undefined);
     assert.notEqual(requests[0].requestId, requests[1].requestId);
   });
@@ -51,14 +51,14 @@ for (const [format, ConnectionClass] of [['ESM', Connection], ['CommonJS', requi
     assert.equal(a.threadId, 'id-a'); assert.equal(b.threadId, 'id-b');
   });
 
-  test(`${format}: closed threads and contract conflicts propagate without fallback creation`, async t => {
+  test(`${format}: closed threads and rulebook conflicts propagate without fallback creation`, async t => {
     let requests = 0;
     const connection = fixture(t, (q, send) => {
       requests++;
-      send({ status: 'error', message: q.threadKey === 'closed' ? 'Cannot add steps to completed thread' : 'contract conflicts with the existing thread binding' });
+      send({ status: 'error', message: q.threadKey === 'closed' ? 'Cannot add steps to completed thread' : 'rulebook conflicts with the existing thread binding' });
     });
     await assert.rejects(connection.thread('closed'), /completed thread/);
-    await assert.rejects(connection.thread('conflict', { contract: 'wrong' }), /contract conflicts/);
+    await assert.rejects(connection.thread('conflict', { rulebook: 'wrong' }), /rulebook conflicts/);
     assert.equal(requests, 2);
     assert.equal(connection.threads.size, 0);
   });
@@ -68,7 +68,7 @@ for (const [format, ConnectionClass] of [['ESM', Connection], ['CommonJS', requi
     for (const key of [undefined, null, {}, 42, '', ' ', 'é'.repeat(513)]) {
       await assert.rejects(connection.thread(key), TypeError);
     }
-    for (const options of [null, [], 'label', { contractName: 'typo' }, { role: 42 }, { contract: 42 }, { contract: '' }, { label: 42 }, { refs: [] }, { refs: { id: 42 } }, { tags: [42] }]) {
+    for (const options of [null, [], 'label', { rulebookName: 'typo' }, { role: 42 }, { rulebook: 42 }, { rulebook: '' }, { label: 42 }, { refs: [] }, { refs: { id: 42 } }, { tags: [42] }]) {
       await assert.rejects(connection.thread('session', options), TypeError);
     }
   });

@@ -42,7 +42,7 @@ takes the same URL.
 // Create once, with creation defaults.
 const thread = await connection.thread(sessionId, {
   label: 'Agent session',
-  contract: 'agent_contract:3',
+  rulebook: 'agent_rulebook:3',
   refs: { customerId },
 });
 
@@ -62,15 +62,15 @@ threads). Keys are trimmed, nonblank strings of at most 1024 UTF-8 bytes.
 Concurrent calls within the same team resolve to one internal `threadId`;
 callers do not need to store that ID. Normal write permissions still apply.
 
-Options are `label`, `contract`, `refs`, `tags`, `serviceName`, and optional `role`. The stored
-contract and its pinned version are loaded on resume. An omitted contract uses
-the existing binding; a different supplied contract or version is rejected.
+Options are `label`, `rulebook`, `refs`, `tags`, `serviceName`, and optional `role`. The stored
+rulebook and its pinned version are loaded on resume. An omitted rulebook uses
+the existing binding; a different supplied rulebook or version is rejected.
 Label, refs, and tags are creation defaults and do not overwrite existing values.
 Use `thread.addRefs()` to explicitly update business references.
 
-A key-only call on a new key creates a free-form thread. Initialize contracted
+A key-only call on a new key creates a free-form thread. Initialize rulebook-bound
 sessions before workers or telemetry report activity; a free-form thread cannot
-acquire a contract on resume. Completed, cancelled, closed, or failed threads
+acquire a rulebook on resume. Completed, cancelled, closed, or failed threads
 reject further writes and cannot be recreated under the same key.
 
 `start()` remains available for creating unkeyed threads. `join()` still accepts
@@ -84,7 +84,7 @@ For OpenTelemetry spans, use the standalone `threadify-otel` collector binary
 A WebSocket connection to the Threadify Engine. Manages authentication and message routing.
 
 ### 2. **Thread**
-A workflow execution instance. Can be contract-based (with validation rules) or non-contract (free-form).
+A workflow execution instance. Can be rulebook-based (with validation rules) or free-form.
 
 ### 3. **Step**
 An atomic unit of work within a thread. Steps have:
@@ -93,21 +93,21 @@ An atomic unit of work within a thread. Steps have:
 - **Status**: `in_progress`, `success`, `failed`, `error`, `skipped`
 - **Idempotency**: Automatic deduplication based on name + context
 
-### 4. **Contract**
-A YAML-defined workflow specification that enforces validation rules for your threads. Contracts define the structure and requirements of your workflows.
+### 4. **Rulebook**
+A YAML-defined workflow specification that enforces validation rules for your threads. Rulebooks define the structure and requirements of your workflows.
 
-**What Contracts Provide:**
+**What Rulebooks Provide:**
 - **Entry Points**: Which steps can start a thread
 - **Step Definitions**: Valid step names and their requirements
 - **Required Context**: Business data fields that must be present
 - **Role-Based Access**: Which services/roles can execute each step
 - **Validation Rules**: Automatic checking of workflow correctness
 
-**Contract Formats:**
-- `contractName` - Uses the latest version
-- `contractName:version` - Uses a specific version (e.g., `order_fulfillment:v2`)
+**Rulebook Formats:**
+- `rulebookName` - Uses the latest version
+- `rulebookName:version` - Uses a specific version (e.g., `order_fulfillment:v2`)
 
-**Example Contract (YAML):**
+**Example Rulebook (YAML):**
 ```yaml
 name: order_fulfillment
 version: "1.0"
@@ -136,7 +136,7 @@ There are two ways to join an existing thread:
 
 **Direct Join by ID (Same Team Only):**
 - Allowed only for services in a team already on the thread
-- Requires the `threadId` and your contract role (joins as `participant`)
+- Requires the `threadId` and your rulebook role (joins as `participant`)
 - Calling `join(threadId, role)` from a different team rejects with an `Error` whose `code` is `'invite_required'` — use an invitation token instead
 
 ---
@@ -197,34 +197,34 @@ try {
 }
 ```
 
-### Work with Contracts (Predefined Workflows)
+### Work with Rulebooks (Predefined Workflows)
 
-Contracts enforce workflow structure and validate your steps automatically.
+Rulebooks enforce workflow structure and validate your steps automatically.
 
 ```javascript
-// Create an order with the latest version of its contract.
+// Create an order with the latest version of its rulebook.
 const thread = await connection.thread('order:ORD-123', {
-  label: 'Order ORD-123', contract: 'order_fulfillment', serviceName: 'merchant',
+  label: 'Order ORD-123', rulebook: 'order_fulfillment', serviceName: 'merchant',
 });
 
-// Choose a specific contract version for a different order.
+// Choose a specific rulebook version for a different order.
 const thread2 = await connection.thread('order:ORD-124', {
-  label: 'Order ORD-124', contract: 'order_fulfillment:2', serviceName: 'merchant',
+  label: 'Order ORD-124', rulebook: 'order_fulfillment:2', serviceName: 'merchant',
 });
 
-// Later requests load ORD-123's stored contract and pinned version.
+// Later requests load ORD-123's stored rulebook and pinned version.
 const resumed = await connection.thread('order:ORD-123');
 
-// Contract validates: entry point, required fields, role access
+// Rulebook validates: entry point, required fields, role access
 await thread.step('order_placed')
   .addContext({ 
-    order_id: 'ORD-123',      // Required by contract
-    product_id: 'PROD-456',   // Required by contract
-    quantity: '2'             // Required by contract
+    order_id: 'ORD-123',      // Required by rulebook
+    product_id: 'PROD-456',   // Required by rulebook
+    quantity: '2'             // Required by rulebook
   })
   .success();
 
-// Contract ensures this is a valid next step for your role
+// Rulebook ensures this is a valid next step for your role
 await thread.step('payment_processed')
   .addContext({ 
     payment_id: 'PAY-789',
@@ -267,12 +267,12 @@ await thread.step('shipment_created')
 
 ## Table of Contents
 
-1. [Core Concepts](#core-concepts) - Connection, Thread, Step, Contract
+1. [Core Concepts](#core-concepts) - Connection, Thread, Step, Rulebook
 2. [Common Scenarios](#common-scenarios) - Quick examples to get started
    - [Track a Simple Workflow](#track-a-simple-workflow)
    - [Link to External Systems](#link-to-external-systems)
    - [Handle Failures](#handle-failures-gracefully)
-   - [Work with Contracts](#work-with-contracts-predefined-workflows)
+   - [Work with Rulebooks](#work-with-rulebooks-predefined-workflows)
    - [Join an Existing Thread](#join-an-existing-thread)
 3. [Data Retrieval API](#data-retrieval-api)
    - [Connection Methods](#connection-methods)
@@ -307,7 +307,7 @@ Get a thread by ID with access to all its data.
 **Example:**
 ```javascript
 const thread = await connection.getThread('thread-uuid-123');
-// thread.id, thread.status, thread.contractName
+// thread.id, thread.status, thread.rulebookName
 ```
 
 ---
@@ -415,7 +415,7 @@ Get complete thread picture with all nested data in a **single GraphQL query**. 
 **Returns:** `Promise<Object>` with structure:
 ```javascript
 {
-  id, contractId, contractVersion, contractName,
+  id, rulebookId, rulebookVersion, rulebookName,
   ownerId, companyId, status, lastHash, refs,
   startedAt, completedAt, error,
   steps: [{
@@ -492,7 +492,7 @@ const completeData = await thread.getCompleteData({
 // Generate audit report
 console.log('=== Thread Audit Report ===');
 console.log(`Thread ID: ${completeData.id}`);
-console.log(`Contract: ${completeData.contractName} v${completeData.contractVersion}`);
+console.log(`Rulebook: ${completeData.rulebookName} v${completeData.rulebookVersion}`);
 console.log(`Status: ${completeData.status}`);
 console.log(`Duration: ${new Date(completeData.completedAt) - new Date(completeData.startedAt)}ms`);
 
@@ -573,18 +573,18 @@ Subscribe to validation events using these methods:
 - **`connection.onFailed(stepName, handler)`** - Step failures
 
 **Parameters:**
-- `stepName` (string): Step name or "contract@stepName" for contract-specific
+- `stepName` (string): Step name or "rulebook@stepName" for rulebook-specific
 - `handler` (function): Callback `(notification) => {}`
 
 **Example:**
 ```javascript
-// All contracts
+// All rulebooks
 connection.onViolation('order_placed', (notification) => {
   console.log('Violation:', notification.message);
   notification.ack(); // IMPORTANT: Must ACK
 });
 
-// Contract-specific
+// Rulebook-specific
 connection.onViolation('product_delivery@order_placed', (notification) => {
   console.log('Product delivery violation');
   notification.ack();
@@ -604,7 +604,7 @@ Each notification has the following properties:
   stepId: 'uuid',                   // Step ID
   stepName: 'order_placed',         // Step name
   ownerId: 'user-123',              // Owner ID
-  contractName: 'product_delivery', // Contract name (or empty)
+  rulebookName: 'product_delivery', // Rulebook name (or empty)
   stepStatus: 'success',            // Step status: success, failed, error
   status: 'violated',               // Validation status: passed, violated
   violationType: 'timeout',         // Type of violation (if any)
@@ -646,14 +646,14 @@ connection.onViolation('order_placed', (notification) => {
 
 ### Subscription Patterns
 
-**Wildcard (all contracts):**
+**Wildcard (all rulebooks):**
 ```javascript
-connection.onViolation('order_placed', handler); // Any contract
+connection.onViolation('order_placed', handler); // Any rulebook
 ```
 
-**Contract-specific:**
+**Rulebook-specific:**
 ```javascript
-connection.onViolation('product_delivery@order_placed', handler); // Specific contract only
+connection.onViolation('product_delivery@order_placed', handler); // Specific rulebook only
 ```
 
 **Multiple events:**

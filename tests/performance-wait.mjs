@@ -27,8 +27,8 @@ assert.equal(exchange.status,200,await exchange.text());
 const cookies = exchange.headers.getSetCookie().map(c=>c.split(';')[0]);
 const csrf = cookies.find(c=>c.startsWith('threadify_csrf_dev='))?.split('=').slice(1).join('=');
 assert(csrf, 'Expected CSRF cookie');
-const contract = 'wait_perf_'+Date.now();
-const source = `Feature: ${contract}
+const rulebook = 'wait_perf_'+Date.now();
+const source = `Feature: ${rulebook}
 Rule: Approval
  When step "approval" is submitted
  Then owner must be "processor"
@@ -44,13 +44,13 @@ Rule: Finish
  And step "charge" must have succeeded
  And this step is terminal
 `;
-const created = await fetch(url+'/v1/contracts', {method:'POST',headers:{Origin:url,Cookie:cookies.join('; '),'X-Threadify-CSRF':csrf,'Content-Type':'text/plain'},body:source});
+const created = await fetch(url+'/v1/rulebooks', {method:'POST',headers:{Origin:url,Cookie:cookies.join('; '),'X-Threadify-CSRF':csrf,'Content-Type':'text/plain'},body:source});
 assert.equal(created.status,200,await created.text());
 const connection = await Threadify.connect(url,key,'processor');
 const counts = {};
 const send = connection.ws.send.bind(connection.ws);
 connection.ws.send = (data,...args) => {const q=JSON.parse(data);counts[q.action]=(counts[q.action]||0)+1;return send(data,...args);};
-const makeThread = () => connection.thread(randomUUID(), {label:'Performance test',contract:contract+':1'});
+const makeThread = () => connection.thread(randomUUID(), {label:'Performance test',rulebook:rulebook+':1'});
 const report = (t,name,status='success',sync=true,amount=1) => t.step(name).idempotencyKey(randomUUID()).addContext({amount,payload:'x'.repeat(256)})[status]('',sync?{waitFor:true}:{});
 const measured = async (values,fn) => {const start=performance.now();const v=await fn();values.push(performance.now()-start);return v;};
 const passed = v => assert.equal(v.validation.decision,'passed');
