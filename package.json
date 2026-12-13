@@ -18,6 +18,8 @@
     }
   },
   "scripts": {
+    "generate:grpc": "node scripts/generate-grpc.js",
+    "check:grpc": "node scripts/generate-grpc.js --check",
     "build": "node scripts/build-cjs.js",
     "test": "npm run build && node --test tests/*.test.js tests/*.test.mjs",
     "test:refs": "npm run build && node --test tests/ref-query.test.js",
@@ -42,6 +44,11 @@
   "author": "Threadify Team",
   "license": "MIT",
   "dependencies": {
+    "@grpc/grpc-js": "^1.14.7",
+    "@protobuf-ts/grpc-transport": "^2.11.1",
+    "@protobuf-ts/grpcweb-transport": "^2.11.1",
+    "@protobuf-ts/runtime": "^2.11.1",
+    "@protobuf-ts/runtime-rpc": "^2.11.1",
     "ws": "^8.14.2"
   },
   "engines": {
@@ -63,5 +70,8 @@
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
+  },
+  "devDependencies": {
+    "@protobuf-ts/plugin": "2.11.1"
   }
 }

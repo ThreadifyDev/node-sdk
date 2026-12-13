@@ -3,11 +3,16 @@ import { Connection, ThreadInstance, connectionClosedError } from './Thread.js';
 import { Notification } from './Notification.js';
 import { DataRetriever } from './DataRetriever.js';
 import { engineEndpoints } from './Endpoints.js';
+import { GrpcSocket } from './GrpcSocket.js';
+import { job, NonRetryableError, markSdkConnected } from './Jobs.js';
 
 /**
  * @typedef {Object} ThreadifyConnectOptions
  * @property {boolean} [debug=false] - Enable debug logging
  * @property {number} [maxInFlight=10] - Maximum number of unACKed notifications (1-100)
+ * @property {'websocket'|'grpc'} [transport='websocket'] - Explicit transport selection; never falls back
+ * @property {Array<import('./Jobs.js').AppJobDefinition>} [jobs=[]] - App jobs to register on connect
+ * @property {number} [jobConcurrency=10] - Maximum concurrent app job runs for this worker (1-100)
  */
 
 /**
@@ -55,16 +60,28 @@ export class Threadify {
 
     const {
       debug = false,
-      maxInFlight = 10
+      maxInFlight = 10,
+      transport = 'websocket',
+      jobs = [],
+      jobConcurrency = 10
     } = options;
+
+    if (!['websocket', 'grpc'].includes(transport)) throw new TypeError('transport must be websocket or grpc');
 
     // Validate maxInFlight
     if (maxInFlight < 1 || maxInFlight > 100) {
       throw new Error('maxInFlight must be between 1 and 100');
     }
+    if (jobs !== undefined && !Array.isArray(jobs)) {
+      throw new TypeError('jobs must be an array of job(...) definitions');
+    }
+    if (!Number.isInteger(jobConcurrency) || jobConcurrency < 1 || jobConcurrency > 100) {
+      throw new TypeError('jobConcurrency must be an integer between 1 and 100');
+    }
+    markSdkConnected();
 
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(wsUrl);
+      const ws = transport === 'grpc' ? new GrpcSocket(engineUrl) : new WebSocket(wsUrl);
       // Initialize Connection with GraphQL URL, debug flag, and maxInFlight
       const connection = new Connection(ws, apiKey, serviceName, graphqlUrl, debug, maxInFlight);
 
@@ -101,9 +118,23 @@ export class Threadify {
             if (message.status === 'success') {
               connection.isConnected = true;
               connection._debugLog('Connection successful');
-              settled = true;
               clearTimeout(timeout);
-              resolve(connection);
+              if (jobs.length > 0) {
+                connection._jobRunner.register(jobs, jobConcurrency).then(
+                  () => {
+                    settled = true;
+                    resolve(connection);
+                  },
+                  (regErr) => {
+                    connection.isConnected = false;
+                    ws.close();
+                    fail(regErr);
+                  }
+                );
+              } else {
+                settled = true;
+                resolve(connection);
+              }
             } else {
               fail(new Error(message.message || 'Connection failed'));
               ws.close();
@@ -130,7 +161,7 @@ export class Threadify {
       });
 
       ws.on('error', (error) => {
-        fail(new Error(`WebSocket error: ${error.message}`));
+        fail(new Error(`${transport === 'grpc' ? 'gRPC' : 'WebSocket'} error: ${error.message}`));
       });
 
       ws.on('close', (code, reason) => {
@@ -163,7 +194,10 @@ export class Threadify {
       connect: (serviceName = config.serviceName) => {
         return Threadify.connect(config.engineUrl, config.apiKey, serviceName, {
           debug: config.debug,
-          maxInFlight: config.maxInFlight
+          maxInFlight: config.maxInFlight,
+          transport: config.transport,
+          jobs: config.jobs,
+          jobConcurrency: config.jobConcurrency
         });
       }
     };
@@ -173,5 +207,5 @@ export class Threadify {
 // Export for CommonJS compatibility
 export default Threadify;
 
-// Export classes for direct usage (DataRetriever is now internal)
-export { Connection, ThreadInstance, Notification };
+// Export classes and job helpers for direct usage (DataRetriever is now internal)
+export { Connection, ThreadInstance, Notification, job, NonRetryableError };

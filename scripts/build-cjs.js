@@ -36,13 +36,13 @@ function convertToCommonJS(content, filename) {
   // import { A, B } from 'module' -> const { A, B } = require('module')
   converted = converted.replace(
     /import\s+\{([^}]+)\}\s+from\s+['"]([^'"]+)['"]/g,
-    'const {$1} = require(\'$2\')'
+    (_match, names, source) => `const {${names.replace(/\s+as\s+/g, ': ')}} = require('${source}')`
   );
 
   // Convert local imports to .cjs extension
   converted = converted.replace(
-    /require\(['"]\.\/([^'"]+)\.js['"]\)/g,
-    'require(\'./$1.cjs\')'
+    /require\(['"](\.{1,2}\/[^'"]+)\.js['"]\)/g,
+    'require(\'$1.cjs\')'
   );
 
   // Convert export statements
@@ -69,6 +69,8 @@ module.exports = {
   Connection,
   ThreadInstance,
   Notification,
+  job,
+  NonRetryableError,
   default: Threadify
 };
 `;
@@ -77,17 +79,17 @@ module.exports = {
     
     // Collect exported class/function names
     const exportedNames = [];
-    const classMatches = content.match(/export\s+(class|function)\s+(\w+)/g);
+    const classMatches = content.match(/export\s+(class|function|const|let|var)\s+(\w+)/g);
     if (classMatches) {
       classMatches.forEach(match => {
-        const name = match.match(/export\s+(?:class|function)\s+(\w+)/)[1];
+        const name = match.match(/export\s+(?:class|function|const|let|var)\s+(\w+)/)[1];
         exportedNames.push(name);
       });
     }
     
     // Handle: export class/function Name - just remove export keyword
     converted = converted.replace(
-      /export\s+(class|function)\s+(\w+)/g,
+      /export\s+(class|function|const|let|var)\s+(\w+)/g,
       '$1 $2'
     );
 
@@ -129,11 +131,16 @@ module.exports = {
 function buildCJS() {
   console.log('🔨 Building CommonJS version...');
 
-  const files = fs.readdirSync(srcDir).filter(f => f.endsWith('.js'));
+  const walk = (directory, prefix = '') => fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+    const relative = path.join(prefix, entry.name);
+    return entry.isDirectory() ? walk(path.join(directory, entry.name), relative) : entry.name.endsWith('.js') ? [relative] : [];
+  });
+  const files = walk(srcDir);
 
   files.forEach(file => {
     const srcPath = path.join(srcDir, file);
     const distPath = path.join(distDir, file.replace('.js', '.cjs'));
+    fs.mkdirSync(path.dirname(distPath), { recursive: true });
 
     console.log(`   Converting ${file} -> ${path.basename(distPath)}`);
 

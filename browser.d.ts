@@ -8,6 +8,8 @@ export interface BrowserGrant {
 }
 
 export interface BrowserConnectOptions {
+  /** grpc uses binary gRPC-Web unary calls with scoped grants and no cookies. Default: websocket. */
+  transport?: 'websocket' | 'grpc';
   /** Same-origin application proxy for archived GraphQL reads (the browser never holds the service key). */
   graphqlUrl?: string;
   serviceName?: string;

@@ -29,6 +29,10 @@ export function request(connection, message, options = {}) {
     let timer;
     let sent = false;
     const cancelRemote = () => {
+      if (sent && typeof connection.ws.cancelRequest === 'function') {
+        connection.ws.cancelRequest(requestId);
+        return;
+      }
       if (!sent || !(message.await || message.waitFor) || connection.ws.readyState !== 1) return;
       try { connection._send({ action: 'cancelWait', targetRequestId: requestId }); } catch { /* Transport already rejected its requests. */ }
     };
@@ -58,7 +62,7 @@ export function request(connection, message, options = {}) {
     timer.unref?.();
     signal?.addEventListener('abort', abort, { once: true });
     connection._onceResponse(handler, fail);
-    try { sent = true; connection._send({ ...message, requestId }); } catch (error) { fail(error); }
+    try { sent = true; connection._send({ ...message, requestId }, { timeout }); } catch (error) { fail(error); }
   });
 }
 

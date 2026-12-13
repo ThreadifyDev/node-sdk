@@ -14,10 +14,16 @@ export interface ThreadRefQueryOptions {
 }
 
 export interface ThreadifyConnectOptions {
+  /** Opt in to native gRPC; websocket remains the compatibility default. No automatic fallback. */
+  transport?: 'websocket' | 'grpc';
   /** Enable debug logging (default: false) */
   debug?: boolean;
   /** How many notifications may await acknowledgement at once, 1-100 (default: 10) */
   maxInFlight?: number;
+  /** App jobs to register on connect */
+  jobs?: ReadonlyArray<AppJobDefinition<any, any>>;
+  /** Maximum concurrent app job runs for this worker, 1-100 (default: 10) */
+  jobConcurrency?: number;
 }
 
 export interface StepContext {
@@ -614,12 +620,15 @@ export class Threadify {
    * @returns Configured Threadify instance
    */
   static create(config: {
+    transport?: 'websocket' | 'grpc';
     /** Your Engine's base URL, e.g. https://threadify.example.com */
     engineUrl: string;
     apiKey: string;
     serviceName?: string;
     debug?: boolean;
     maxInFlight?: number;
+    jobs?: ReadonlyArray<AppJobDefinition<any, any>>;
+    jobConcurrency?: number;
   }): {
     connect(serviceName?: string): Promise<Connection>;
   };
@@ -657,3 +666,98 @@ export class Notification {
   isError(): boolean;
 }
 
+export type JobJson = string | number | boolean | null | JobJson[] | { [key: string]: JobJson };
+
+export interface JobSnapshotStep {
+  readonly name: string;
+  readonly status: string;
+  readonly context: Readonly<Record<string, JobJson>>;
+  readonly actor: string;
+  readonly service: string;
+  readonly at: string;
+  readonly retries: number;
+}
+
+export interface JobThreadSnapshot {
+  readonly id: string;
+  readonly rulebook: string;
+  readonly status: string;
+  readonly startedAt: string;
+  readonly parentId: string | null;
+  readonly refs: Readonly<Record<string, string>>;
+  readonly tags: readonly string[];
+  readonly steps: readonly JobSnapshotStep[];
+  step(name: string): JobSnapshotStep | null;
+  stepsNamed(name: string): readonly JobSnapshotStep[];
+  has(name: string): boolean;
+  succeeded(name: string): boolean;
+}
+
+export interface JobTriggerInfo {
+  readonly rulebook: string;
+  readonly rulebookVersion: number;
+  readonly rule: string;
+  readonly triggerType: 'step' | 'after' | 'thread_end' | 'manual' | (string & {});
+  readonly eventId: string;
+  readonly stepName?: string;
+}
+
+export interface JobRunMeta {
+  readonly id: string;
+  readonly attempt: number;
+  readonly version: string;
+}
+
+export interface AppJobStepOptions<T = JobJson> {
+  readonly context?: (res: T) => Record<string, JobJson>;
+  readonly refs?: (res: T) => Record<string, string>;
+  readonly privateKeys?: readonly string[];
+}
+
+export interface AppJobContext<Input extends Record<string, any> = Record<string, JobJson>> {
+  readonly runId: string;
+  readonly run: JobRunMeta;
+  readonly input: Readonly<Input>;
+  readonly trigger: JobTriggerInfo;
+  readonly thread: JobThreadSnapshot;
+  step<T = JobJson>(
+    name: string,
+    fn: () => Promise<T> | T,
+    options?: AppJobStepOptions<T>
+  ): Promise<T>;
+}
+
+export interface AppJobRetryOptions {
+  readonly attempts?: number;
+  readonly backoff?: string | number;
+}
+
+export interface AppJobOptions<Input extends Record<string, any> = Record<string, JobJson>, Output = JobJson | void> {
+  readonly description?: string;
+  readonly version?: string | number;
+  readonly inputSchema?: Record<string, any>;
+  readonly timeout?: string | number;
+  readonly retries?: AppJobRetryOptions;
+  run(ctx: AppJobContext<Input>): Promise<Output> | Output;
+}
+
+export interface AppJobDefinition<Input extends Record<string, any> = Record<string, JobJson>, Output = JobJson | void> {
+  readonly name: string;
+  readonly description: string;
+  readonly version: string;
+  readonly inputSchema?: Record<string, any>;
+  readonly timeoutMs: number;
+  readonly retryAttempts: number;
+  readonly retryBackoffMs: number;
+  readonly run: (ctx: AppJobContext<Input>) => Promise<Output> | Output;
+}
+
+export class NonRetryableError extends Error {
+  readonly nonRetryable: true;
+  constructor(message?: string);
+}
+
+export function job<Input extends Record<string, any> = Record<string, JobJson>, Output = JobJson | void>(
+  name: string,
+  options: AppJobOptions<Input, Output>
+): AppJobDefinition<Input, Output>;

@@ -2,6 +2,7 @@ import { request, awaitDecision, waitError, invocationID, waitOptions, checkedVa
 import { ThreadStep } from './ThreadStep.js';
 import { Notification } from './Notification.js';
 import { DataRetriever, ArchivedThread, ArchivedStep } from './DataRetriever.js';
+import { AppJobRunner } from './Jobs.js';
 
 /**
  * Rulebooks name thread events with a "$" ("$thread.completed"). Accept that
@@ -39,6 +40,7 @@ export class Connection {
     this._activeSubscriptions = new Map(); // Track active subscriptions for merging
     this._pendingResponseHandlers = []; // FIFO queue for response handlers
     this._heartbeatInterval = null;
+    this._jobRunner = new AppJobRunner(this);
 
     this._setupNotificationListener();
     this._startHeartbeat();
@@ -358,67 +360,28 @@ export class Connection {
       }
     }
 
-    return new Promise((resolve, reject) => {
-      const message = {
-        action: 'startThread',
-        rulebookName,
-        refs: {
-          serviceName: serviceName || this.serviceName
-        }
-      };
+    const message = {
+      action: 'startThread',
+      ...(rulebookName ? { rulebookName } : {}),
+      refs: {}
+    };
+    const effectiveServiceName = serviceName || this.serviceName;
+    if (effectiveServiceName) message.refs.serviceName = effectiveServiceName;
+    if (options.label) message.refs.label = options.label;
+    if (options.refs && typeof options.refs === 'object') Object.assign(message.refs, options.refs);
+    if (Array.isArray(options.tags) && options.tags.length > 0) message.tags = options.tags;
+    if (rulebookName) message.role = effectiveServiceName ? effectiveServiceName.replace(/-service$/, '') : 'participant';
 
-      // Add label to refs if provided
-      if (options && options.label) {
-        message.refs.label = options.label;
-      }
-
-      // Add any custom refs if provided
-      if (options && options.refs && typeof options.refs === 'object') {
-        Object.assign(message.refs, options.refs);
-      }
-
-      // Add tags if provided
-      if (options && Array.isArray(options.tags) && options.tags.length > 0) {
-        message.tags = options.tags;
-      }
-
-      // Only include role for rulebook-based workflows
-      if (rulebookName) {
-        // Extract role from service name (e.g., "merchant-service" -> "merchant")
-        const effectiveServiceName = serviceName || this.serviceName;
-        message.role = effectiveServiceName ? effectiveServiceName.replace(/-service$/, '') : 'participant';
-      }
-
-      // Set up one-time listener for response
-      const responseHandler = (data) => {
-        this._debugLog('[start] Response handler called with:', data.action, data.status);
-        if (data.action === 'startThread') {
-          if (data.status === 'success') {
-            const threadInstance = new ThreadInstance(this, data.threadId, rulebookName, null, null, {});
-            threadInstance.threadKey = data.threadKey;
-            threadInstance.rulebookName = data.rulebookName || rulebookName;
-            threadInstance.rulebookVersion = data.rulebookVersion ?? null;
-            threadInstance.label = data.label || options.label || '';
-            threadInstance.refs = data.refs || {};
-            threadInstance.tags = (options && Array.isArray(options.tags)) ? [...options.tags] : [];
-            // Register thread for notification routing
-            this.threads.set(data.threadId, threadInstance);
-            this._debugLog(`Thread started: ${data.threadId}`);
-            resolve(threadInstance);
-          } else {
-            this._debugLog('[start] Failed:', data.message);
-            reject(new Error(data.message || 'Failed to start thread'));
-          }
-          return true;
-        }
-        this._debugLog('[start] Ignoring message with action:', data.action);
-        return false;
-      };
-
-      this._debugLog('[start] Setting up response handler and sending message:', message);
-      this._onceResponse(responseHandler, reject);
-      this._send(message);
-    });
+    const data = await request(this, message);
+    const threadInstance = new ThreadInstance(this, data.threadId, rulebookName, null, null, {});
+    threadInstance.threadKey = data.threadKey;
+    threadInstance.rulebookName = data.rulebookName || rulebookName;
+    threadInstance.rulebookVersion = data.rulebookVersion ?? null;
+    threadInstance.label = data.label || options.label || '';
+    threadInstance.refs = data.refs || {};
+    threadInstance.tags = Array.isArray(options.tags) ? [...options.tags] : [];
+    this.threads.set(data.threadId, threadInstance);
+    return threadInstance;
   }
 
   /**
@@ -464,6 +427,10 @@ export class Connection {
     const timeout = options?.timeout ?? 5000;
     if (!Number.isFinite(timeout) || timeout < 0) {
       throw new TypeError('close timeout must be a non-negative number of milliseconds');
+    }
+    // Drain any in-flight app job runs gracefully before closing.
+    if (this._jobRunner) {
+      await this._jobRunner.drain(timeout);
     }
     // Let requests already sent (thread(), step reports, waits) get their
     // replies before asking the Engine to close, bounded by the timeout.
@@ -532,14 +499,14 @@ export class Connection {
    * Send subscription to server (internal)
    * @private
    */
-  _sendSubscription(stepName, eventTypes) {
+  _sendSubscription(stepName, eventTypes, replace = false) {
     if (!this.isConnected) {
       console.warn('[Thread] Cannot subscribe - not connected');
       return;
     }
 
     const existing = this._activeSubscriptions.get(stepName) || [];
-    const merged = [...new Set([...existing, ...eventTypes])];
+    const merged = [...new Set([...(replace ? [] : existing), ...eventTypes])];
 
     // Only send if changed
     if (JSON.stringify(existing.sort()) !== JSON.stringify(merged.sort())) {
@@ -586,10 +553,10 @@ export class Connection {
    * Internal method to send messages
    * @private
    */
-  _send(message) {
+  _send(message, transportOptions) {
     try {
       if (this.ws.readyState !== 1) throw connectionClosedError();
-      this.ws.send(JSON.stringify(message));
+      this.ws.send(JSON.stringify(message), transportOptions);
     } catch (error) {
       this._rejectPending(error);
       throw error;
@@ -675,21 +642,14 @@ export class Connection {
       throw new Error('Handler must be a function');
     }
 
-    // Parse event to get source and type for NATS subscription
-    const [source, type] = this._parseEvent(event);
-
-    // Build event types array for subscription
-    const eventTypes = this._buildEventTypes(source, type);
-
-    // Send subscription to server
-    this._sendSubscription(stepName, eventTypes);
-
     // Store handler
     const handlerKey = `${event}:${stepName}`;
     if (!this.notificationHandlers.has(handlerKey)) {
       this.notificationHandlers.set(handlerKey, []);
     }
     this.notificationHandlers.get(handlerKey).push(actualHandler);
+
+    this._syncSubscription(stepName);
 
     return this;
   }
@@ -709,8 +669,9 @@ export class Connection {
    * // Step-level events (2 params)
    * thread.off('step.success', 'order_placed');
    */
-  unsubscribe(event, stepName = '') {
+  unsubscribe(event, stepName = 'global') {
     event = normalizeEvent(event);
+    stepName ||= 'global';
     const handlerKey = `${event}:${stepName}`;
     this.notificationHandlers.delete(handlerKey);
 
@@ -720,9 +681,23 @@ export class Connection {
 
     if (!hasHandlers) {
       this._sendUnsubscription(stepName);
+    } else {
+      this._syncSubscription(stepName);
     }
 
     return this;
+  }
+
+  // Subscribe replaces the Engine filter for a step. Send the union of all
+  // remaining handlers so adding a rule listener cannot disable step events.
+  _syncSubscription(stepName) {
+    const types = new Set();
+    for (const key of this.notificationHandlers.keys()) {
+      const separator = key.indexOf(':');
+      if (key.slice(separator + 1) !== stepName) continue;
+      for (const type of this._buildEventTypes(...this._parseEvent(key.slice(0, separator)))) types.add(type);
+    }
+    this._sendSubscription(stepName, [...types], true);
   }
 
   /**
@@ -805,6 +780,10 @@ export class Connection {
 
         // If no response handler consumed it, handle notifications
         if (!consumed) {
+          if (message.action === 'job_run') {
+            this._jobRunner?.handleJobRun(message);
+            return;
+          }
           // Handle single notification (push-based with ackToken)
           if (message.action === 'notification') {
             this._handleNotification(message.notification, message.ackToken);
@@ -813,7 +792,7 @@ export class Connection {
           // Handle notification batch
           if (message.action === 'notification_batch') {
             message.notifications.forEach(notif => {
-              this._handleNotification(notif);
+              this._handleNotification(notif, notif.ackToken || null);
             });
           }
         }
@@ -972,8 +951,11 @@ export class Connection {
     // 4. Full wildcard: "*:stepName"
     keysToCheck.push(`*:${stepName}`);
 
-    // Trigger all matching handlers
-    keysToCheck.forEach(key => {
+    keysToCheck.push(`${eventPattern}:global`, `${source}.*:global`, '*:global');
+
+    // Global thread events may already have stepName=global. Deliver once per
+    // registered handler key even when multiple matching paths reach it.
+    new Set(keysToCheck).forEach(key => {
       const handlers = this.notificationHandlers.get(key);
       if (handlers && handlers.length > 0) {
         handlers.forEach(handler => {
@@ -1005,7 +987,7 @@ export class Connection {
         action: 'ack_notification',
         notification_id: notificationId,
         thread_id: threadId,
-        ackToken: ackToken,
+        ack_token: ackToken,
         processed: true
       };
 
@@ -1207,33 +1189,16 @@ export class ThreadInstance {
       throw new Error("Role is required for inviteParty");
     }
 
-    return new Promise((resolve, reject) => {
-      this._onceResponse((message) => {
-        if (message.action === 'inviteParty' || message.threadToken) {
-          if (message.status === 'success') {
-            resolve({
-              token: message.threadToken,
-              threadId: this.threadId,
-              role: message.role,
-              accessLevel: message.accessLevel,
-              expiresAt: message.expiresAt
-            });
-          } else {
-            reject(new Error(message.message || 'Failed to create invitation token'));
-          }
-          return true;
-        }
-        return false;
-      }, reject);
-
-      this._send({
-        action: 'inviteParty',
-        threadId: this.id,
-        role,
-        accessLevel,
-        expiresIn
-      });
+    const message = await request(this.connection, {
+      action: 'inviteParty', threadId: this.threadId, role, accessLevel, expiresIn
     });
+    return {
+      token: message.threadToken,
+      threadId: this.threadId,
+      role: message.role,
+      accessLevel: message.accessLevel,
+      expiresAt: message.expiresAt
+    };
   }
 
   /**
@@ -1292,27 +1257,9 @@ export class ThreadInstance {
       throw new Error('Refs must be a non-empty object');
     }
 
-    return new Promise((resolve, reject) => {
-      this._onceResponse((message) => {
-        if (message.action === 'addRefs') {
-          if (message.status === 'success') {
-            // Update local refs
-            this.refs = { ...this.refs, ...refs };
-            resolve(message);
-          } else {
-            reject(new Error(message.message || 'Failed to add refs'));
-          }
-          return true;
-        }
-        return false;
-      }, reject);
-
-      this._send({
-        action: 'addRefs',
-        threadId: this.threadId,
-        refs
-      });
-    });
+    const message = await request(this.connection, { action: 'addRefs', threadId: this.threadId, refs });
+    this.refs = { ...this.refs, ...refs };
+    return message;
   }
 
   /**
@@ -1363,43 +1310,22 @@ export class ThreadInstance {
    * @private
    */
   async _endThread(status, reason = '') {
-    return new Promise((resolve, reject) => {
-      this._onceResponse((message) => {
-        // Support both old (closeThread) and new (threadEnd) action names
-        if (message.action === 'closeThread' || message.action === 'threadEnd') {
-          if (message.status === 'success') {
-            // Cleanup local state after successful end
-            this._cleanup();
-
-            resolve({
-              threadId: this.threadId,
-              status: message.threadStatus,
-              endedAt: message.closedAt || message.completedAt || message.cancelledAt,
-              message: message.message
-            });
-          } else {
-            reject(new Error(message.message || 'Failed to end thread'));
-          }
-          return true;
-        }
-        return false;
-      }, reject);
-
-      // Prepare end data
-      const endData = { status };
-      if (typeof reason === 'string' && reason) {
-        endData.reason = reason;
-      } else if (typeof reason === 'object' && reason !== null) {
-        Object.assign(endData, reason);
-      }
-
-      // Use new action name (server supports both for backward compatibility)
-      this._send({
-        action: 'threadEnd',
-        threadId: this.threadId,
-        ...endData
-      });
-    });
+    const endData = { status };
+    if (typeof reason === 'string' && reason) endData.reason = reason;
+    else if (typeof reason === 'object' && reason !== null) {
+      // The Engine accepts status and reason. Ignore extra object properties
+      // consistently across the JSON and typed protobuf transports.
+      if (reason.status !== undefined) endData.status = reason.status;
+      if (reason.reason !== undefined) endData.reason = reason.reason;
+    }
+    const message = await request(this.connection, { action: 'threadEnd', threadId: this.threadId, ...endData });
+    this._cleanup();
+    return {
+      threadId: this.threadId,
+      status: message.threadStatus,
+      endedAt: message.closedAt || message.completedAt || message.cancelledAt,
+      message: message.message
+    };
   }
 
   /**

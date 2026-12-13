@@ -38,6 +38,34 @@ GraphQL paths from it, and keeps reverse-proxy prefixes such as
 `https://example.com/threadify`. `Threadify.create({ engineUrl, apiKey, serviceName })`
 takes the same URL.
 
+## Opt in to gRPC
+
+An Engine that supports the versioned SDK RPC service accepts native gRPC from
+Node and gRPC-Web from browsers. Select the transport explicitly:
+
+```javascript
+const connection = await Threadify.connect(
+  'https://threadify.example.com',
+  process.env.THREADIFY_API_KEY,
+  'orders-service',
+  { transport: 'grpc' }
+);
+```
+
+The same `thread()`, `step()`, `can()`, `waitFor()`, subscriptions and archived
+read APIs apply. Unary calls carry typed protobuf requests; native server events
+use a separate server stream and acknowledgements remain unary. Caller deadlines
+and abort signals cancel the corresponding RPC. GraphQL still serves archived
+reads. HTTPS uses TLS, including certificate verification.
+
+WebSocket remains the default during migration. A gRPC connection failure is
+reported directly; the SDK never falls back or automatically replays operations.
+Use an Engine that exposes HTTP/2 gRPC at the same base URL, including its proxy
+prefix. If the Engine runs multiple replicas, configure session affinity for all
+RPCs using the `x-threadify-session` metadata returned by `Connect`; sessions
+belong to one Engine instance. Reconnect explicitly after an expired or lost
+session and retain application idempotency keys when retrying writes.
+
 ## Use in a browser
 
 The same package has a browser entry point. Your application backend keeps the
@@ -85,6 +113,12 @@ const connection = await ThreadifyBrowser.connect('https://engine.example.com', 
 const thread = await connection.thread(`order:${orderId}`);
 await thread.step('order_placed').addContext({ orderId }).success();
 ```
+
+Add `transport: 'grpc'` to these browser options to use binary gRPC-Web. The
+browser connects directly to the Engine using the same scoped grant and grant
+renewal callback. Requests omit cookies, reject redirects, and require the
+Engine's origin allowlist and gRPC-Web CORS configuration. Browser operations
+are unary, including waits; no native browser HTTP/2 or WebSocket is required.
 
 ### Mark elements instead of writing JavaScript
 

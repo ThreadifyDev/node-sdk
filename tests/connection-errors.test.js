@@ -50,10 +50,10 @@ test('HTTP allowance denial survives SDK GraphQL error handling', async t => {
 });
 
 test('successful response remains successful and clears the pending listener', async () => {
-  const ws = new EventEmitter(); ws.readyState = 1; ws.send = () => {};
+  const ws = new EventEmitter(); ws.readyState = 1; let sent; ws.send = raw => { sent = JSON.parse(raw); };
   const connection = new Connection(ws, 'key'); connection.isConnected = true;
   const pending = connection.start('test');
-  ws.emit('message', Buffer.from(JSON.stringify({action: 'startThread', status: 'success', threadId: 'created-id'})));
+  ws.emit('message', Buffer.from(JSON.stringify({action: 'startThread', requestId: sent.requestId, status: 'success', threadId: 'created-id'})));
   assert.equal((await pending).id, 'created-id');
   assert.equal(connection._pendingResponseHandlers.length, 0);
   ws.emit('close', 1000, Buffer.alloc(0));

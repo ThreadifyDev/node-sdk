@@ -5,6 +5,12 @@ All notable changes to the Threadify SDK will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Opt-in `transport: 'grpc'` for native Node gRPC and browser gRPC-Web, using
+  generated codecs from the shared `threadify.v1.ThreadifyService` contract.
+  Existing SDK methods, scoped browser grants and GraphQL reads are preserved.
+  Native notifications use a server stream; acknowledgements and browser
+  operations use unary RPCs. Deadlines and cancellation reach the Engine.
+  WebSocket remains the compatibility default, with no automatic fallback.
 - `mark(span, stepName, { threadKey, context })` marks an OpenTelemetry span as
   a Threadify step (`threadify.step_name`, optional `threadify.thread_key` and
   `threadify.context.*`). Marked spans are captured without ticking them in

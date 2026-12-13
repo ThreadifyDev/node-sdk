@@ -53,6 +53,16 @@ publish; the trigger is a published GitHub release.
 
 For local verification, run `npm ci`, `npm test`, and `npm run test:package`.
 The final command writes `.release/package.tgz`. Nothing is published locally.
+
+The protobuf codecs in `src/generated` are committed and shipped in both ESM
+and CommonJS builds. To update them from the Engine workspace's canonical
+`proto/threadify/v1/sdk.proto`, install `protoc` and the locked development
+dependencies, then run `npm run generate:grpc` and `npm run check:grpc`.
+For a separate schema checkout, set `THREADIFY_PROTO_ROOT` to its `proto`
+directory. Generation uses the pinned `@protobuf-ts/plugin`; consumers and the
+standalone SDK release workflow do not need `protoc` or the Engine checkout.
+The SDK tests exercise native HTTP/2 and gRPC-Web on temporary loopback servers.
+
 A staged version also reserves its version number. Review an existing staged
 version before retrying its release. A version already published to npm cannot be
 overwritten; use a new version for new package contents. The workflow does not

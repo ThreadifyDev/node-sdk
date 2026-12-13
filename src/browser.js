@@ -3,6 +3,7 @@ import { Notification } from './Notification.js';
 import { engineEndpoints } from './Endpoints.js';
 import { request } from './Wait.js';
 import { BrowserAutoCapture } from './BrowserAutoCapture.js';
+import { GrpcWebSocket } from './GrpcWebSocket.js';
 
 // Keep the shared Connection protocol independent of Node's EventEmitter API.
 class BrowserSocket {
@@ -71,12 +72,13 @@ export class ThreadifyBrowser {
    * @param {object} options - getAccessToken (required), serviceName, debug, and graphqlUrl:
    *   your app's same-origin GraphQL proxy for archived reads (the browser never holds the service key).
    */
-  static async connect(engineUrl, { getAccessToken, graphqlUrl, serviceName = null, debug = false, ...rest } = {}) {
+  static async connect(engineUrl, { getAccessToken, graphqlUrl, serviceName = null, debug = false, transport = 'websocket', ...rest } = {}) {
     if (rest.engineUrl !== undefined || rest.wsUrl !== undefined) {
       throw new Error('Pass the Engine URL as the first argument to ThreadifyBrowser.connect(); engineUrl and wsUrl options were removed');
     }
     const { wsUrl: socketURL } = engineEndpoints(engineUrl);
-    if (typeof WebSocket !== 'function') throw new Error('A browser WebSocket implementation is required');
+    if (!['websocket', 'grpc'].includes(transport)) throw new TypeError('transport must be websocket or grpc');
+    if (transport === 'websocket' && typeof WebSocket !== 'function') throw new Error('A browser WebSocket implementation is required');
     if (typeof getAccessToken !== 'function') throw new TypeError('getAccessToken is required');
     const grant = validGrant(await getAccessToken());
     if (graphqlUrl && globalThis.location && new URL(graphqlUrl, globalThis.location.href).origin !== globalThis.location.origin) {
@@ -86,7 +88,7 @@ export class ThreadifyBrowser {
       throw new Error('Browser connections require WSS outside loopback development');
     }
     return new Promise((resolve, reject) => {
-      const ws = new BrowserSocket(socketURL);
+      const ws = transport === 'grpc' ? new GrpcWebSocket(engineUrl) : new BrowserSocket(socketURL);
       // Archived reads require a same-origin application GraphQL proxy.
       const connection = new Connection(ws, null, serviceName, graphqlUrl || null, debug);
       // Browser grants are scoped to thread IDs, so key-addressed steps are server-only.

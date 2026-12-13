@@ -174,6 +174,7 @@ test('inviteParty includes threadId in the WebSocket payload', async () => {
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0], {
     action: 'inviteParty',
+    requestId: sent[0].requestId,
     threadId: 'thread-abc',
     role: 'supplier',
     accessLevel: 'observer',
@@ -182,6 +183,7 @@ test('inviteParty includes threadId in the WebSocket payload', async () => {
 
   ws.emit('message', Buffer.from(JSON.stringify({
     action: 'inviteParty',
+    requestId: sent[0].requestId,
     status: 'success',
     threadToken: 'hdr.pay.sig',
     role: 'supplier',

@@ -9,7 +9,9 @@ const output = path.resolve('.release');
 fs.mkdirSync(output, { recursive: true });
 const [packed] = JSON.parse(execFileSync(npm, ['pack', '--json', '--ignore-scripts', '--pack-destination', output], { encoding: 'utf8' }));
 const files = new Set(packed.files.map(file => file.path));
-for (const required of ['src/index.js', 'dist/index.cjs', 'index.d.ts', 'browser.d.ts', 'src/browser.js', 'README.md']) {
+for (const required of ['src/index.js', 'dist/index.cjs', 'index.d.ts', 'browser.d.ts', 'src/browser.js', 'README.md',
+  'src/GrpcSocket.js', 'src/GrpcWebSocket.js', 'src/generated/threadify/v1/sdk.js',
+  'dist/generated/threadify/v1/sdk.cjs', 'src/generated/google/protobuf/struct.js']) {
   assert.ok(files.has(required), `Package missing ${required}`);
 }
 for (const file of files) {

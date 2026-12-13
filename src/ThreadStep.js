@@ -145,7 +145,7 @@ export class ThreadStep {
     try {
       acknowledgement = options.waitFor || this.event.invocationId
         ? await request(this.thread.connection, { ...this.event, ...(options.waitFor ? { waitFor: true, timeoutMs: waitTimeout } : {}) }, options)
-        : await this._sendEvent();
+        : await this._sendEvent(options);
     } catch (error) {
       // A transport deadline may precede the acknowledgement; retain the key so
       // callers can retry the same report without creating another event.
@@ -230,37 +230,9 @@ export class ThreadStep {
    * Send the built event to the server
    * @private
    */
-  _sendEvent() {
-    return new Promise((resolve, reject) => {
-      if (!this.thread.threadId) {
-        reject(new Error('No thread selected. Call connection.thread(threadKey) first.'));
-        return;
-      }
-
-      const message = { ...this.event };
-
-      // Set up one-time listener for response
-      const responseHandler = (data) => {
-        if (data.action === 'recordThreadEvent' && !data.requestId) {
-          // If server includes stepName, verify it matches
-          if (data.stepName && data.stepName !== this.stepName) return false;
-          
-          if (data.status === 'success') {
-            resolve(data);
-          } else {
-            // Create error object with isDuplicate flag
-            const error = new Error(data.message || 'Failed to record step event');
-            error.isDuplicate = data.isDuplicate || false;
-            reject(error);
-          }
-          return true;
-        }
-        return false;
-      };
-
-      this.thread._onceResponse(responseHandler, reject);
-      this.thread._send(message);
-    });
+  _sendEvent(options = {}) {
+    if (!this.thread.threadId) return Promise.reject(new Error('No thread selected. Call connection.thread(threadKey) first.'));
+    return request(this.thread.connection, { ...this.event }, options);
   }
 
   /**

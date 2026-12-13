@@ -16,6 +16,8 @@ export class Notification {
     this.stepId = data.stepId;
     this.stepName = data.stepName;
     this.rulebookName = data.rulebookName || ''; // Rulebook name (empty for free-form threads)
+    this.source = data.source;
+    this.notificationType = data.notificationType;
     
     // Status fields
     this.status = data.status; // 'passed', 'violated', 'none'
@@ -61,7 +63,7 @@ export class Notification {
       action: 'ack_notification',
       notification_id: this.notificationId,
       thread_id: this.threadId,
-      ackToken: this.ackToken,
+      ack_token: this.ackToken,
       processed: true
     };
 
