@@ -20,10 +20,10 @@ export interface ThreadifyConnectOptions {
   debug?: boolean;
   /** How many notifications may await acknowledgement at once, 1-100 (default: 10) */
   maxInFlight?: number;
-  /** App jobs to register on connect */
-  jobs?: ReadonlyArray<AppJobDefinition<any, any>>;
-  /** Maximum concurrent app job runs for this worker, 1-100 (default: 10) */
-  jobConcurrency?: number;
+  /** Triggered steps to register on connect */
+  steps?: ReadonlyArray<TriggeredStepDefinition<any, any>>;
+  /** Maximum concurrent triggered step runs for this worker, 1-100 (default: 10) */
+  stepConcurrency?: number;
 }
 
 export interface StepContext {
@@ -53,7 +53,6 @@ export interface WaitOptions {
   /** Cancels waiting without undoing an event or a permission already granted. */
   signal?: AbortSignal;
 }
-export interface ReportOptions extends WaitOptions { waitFor?: boolean; }
 export interface ValidationDecision {
   threadId: string; stepName: string; stepId?: string; invocationId?: string;
   decision: 'allowed' | 'pending' | 'passed' | 'violated' | 'failed' | 'unvalidated' | 'denied' | 'unavailable' | 'cancelled' | 'timed_out';
@@ -71,18 +70,16 @@ export interface WaitForOptions extends WaitOptions {
   stepId?: string;
 }
 export interface StepResult {
+  threadKey?: string;
   stepId?: string;
   validation?: ValidationDecision;
   stepName: string;
-  threadId: string;
+  /** A duplicate by key can lack the resolved ID. */
+  threadId: string | null;
   status: StepStatus;
   idempotencyKey: string;
   timestamp: string;
   duplicate?: boolean;
-}
-
-export interface ThreadOptions {
-  external_refs?: ThreadRefs;
 }
 
 /** Creation defaults for a keyed thread. Existing threads keep their stored metadata. */
@@ -96,38 +93,8 @@ export interface ThreadCreationOptions {
   tags?: string[];
 }
 
-/** Creation defaults for record(); resuming keeps the thread's stored metadata. */
-export interface RecordThreadOptions {
-  label?: string;
-  /** Used only at creation; a conflicting rulebook on resume is rejected. */
-  rulebook?: string;
-  role?: string;
-  refs?: ThreadRefs;
-  tags?: string[];
-}
-
-export interface RecordOptions extends ReportOptions {
-  /** Default 'success'. */
-  status?: StepStatus;
-  /** Step context; values are sent as strings. */
-  context?: StepContext;
-  /** Message or data, as for step.success(). */
-  message?: string | StepContext;
-  /** Defaults to a hash of the step name and context. */
-  idempotencyKey?: string;
-  /** Defaults to the connection's service name. */
-  serviceName?: string;
-  thread?: RecordThreadOptions;
-}
-
-export interface RecordResult extends Omit<StepResult, 'threadId'> {
-  /** The resolved thread; null only for a duplicate from an Engine that does not report it. */
-  threadId: string | null;
-  threadKey: string;
-}
-
 export interface CloseOptions {
-  /** Most time to wait for requests already sent before closing, in ms (default 5000). */
+  /** Maximum drain time for active step callbacks and requests in ms (default 5000). */
   timeout?: number;
 }
 
@@ -200,6 +167,7 @@ export class ArchivedStep {
   readonly previousStep?: string;
   readonly verified: boolean;
   readonly verificationError?: string;
+  readonly lastExecution: StepHistoryData | null;
 
   /**
    * Get execution history for this step
@@ -212,10 +180,14 @@ export class ArchivedStep {
     startAt?: string;
     endAt?: string;
   }): Promise<StepHistoryData[]>;
+
+  /** Get sub-steps recorded within this step */
+  subSteps(): Promise<Array<Record<string, any>>>;
 }
 
 export class ArchivedThread {
   readonly id: string;
+  readonly threadId: string;
   readonly rulebookId: string;
   readonly rulebookName: string;
   readonly rulebookVersion: string;
@@ -223,6 +195,7 @@ export class ArchivedThread {
   readonly companyId: string;
   readonly status: string;
   readonly startedAt: string;
+  readonly createdAt: string;
   readonly completedAt?: string;
   readonly error?: string;
   readonly refs: any;
@@ -240,7 +213,11 @@ export class ArchivedThread {
    * @param options - Query options
    * @returns Promise resolving to validation results
    */
-  validationResults(options?: { limit?: number }): Promise<ValidationResult[]>;
+  validationResults(options?: {
+    limit?: number;
+    stepName?: string;
+    validationType?: string;
+  }): Promise<ValidationResult[]>;
 
   /**
    * Get complete thread data in a single query (recommended for efficiency)
@@ -280,84 +257,30 @@ export interface NotificationData {
   timestamp: string;
 }
 
-export class ThreadStep {
-  /** Step name */
-  readonly stepName: string;
+/** Local methods. None sends an event or ends the callback. */
+export interface SubStepScope {
+  addContext(data: StepContext): void;
+  success(messageOrData?: string | Record<string, unknown>): void;
+  failed(messageOrData?: string | Record<string, unknown>): void;
+  error(messageOrData?: string | Record<string, unknown>): void;
+}
 
-  /**
-   * Set manual idempotency key
-   * @param key - Idempotency key for deduplication
-   * @returns This ThreadStep instance for chaining
-   */
-  idempotencyKey(key: string): ThreadStep;
+export interface StepScope extends SubStepScope {
+  /** Available once the outer step promise resolves. */
+  readonly result?: StepResult;
+  idempotencyKey(key: string): void;
+  serviceName(name: string): void;
+  /** Request validation with the final report, before step() resolves. */
+  waitFor(options?: WaitOptions): void;
+  /** Run one nested operation and include it in the final report. */
+  step<T>(name: string, fn: (ctx: SubStepScope) => T | PromiseLike<T>): Promise<T>;
+  /** Include an already completed nested operation. */
+  subStep(name: string, data?: SubStepData, status?: 'success' | 'failed'): void;
+}
 
-  /**
-   * Add context data to this step
-   * @param contextData - Key-value pairs to add to step context
-   * @returns This ThreadStep instance for chaining
-   */
-  addContext(contextData: StepContext): ThreadStep;
-
-  /**
-   * Add a sub-step to be sent when this step completes
-   * @param name - Sub-step name
-   * @param data - Sub-step data (duration, metadata, error, etc.)
-   * @param status - Sub-step status: 'success' or 'failed' (default: 'success')
-   * @returns This ThreadStep instance for chaining
-   * @example
-   * step.subStep('validate_inventory', { itemsChecked: 5 });
-   * step.subStep('calculate_tax', { taxAmount: 12.50 }, 'success');
-   * step.subStep('apply_discount', { error: 'Invalid coupon' }, 'failed');
-   */
-  subStep(name: string, data?: SubStepData, status?: 'success' | 'failed'): ThreadStep;
-
-  /**
-   * Mark step as successful
-   * @param messageOrData - Success message (string) or data object
-   * @returns Promise resolving to step result (without internal details)
-   * @example
-   * // With string message
-   * await step.success('Order placed successfully');
-   * 
-   * // With data object
-   * await step.success({ message: 'Order placed', orderId: 'ORD-123', total: 99.99 });
-   * 
-   * // Without data
-   * await step.success();
-   */
-  success(messageOrData?: string | StepContext, options?: ReportOptions): Promise<StepResult>;
-
-  /**
-   * Mark step as failed
-   * @param messageOrData - Failure message (string) or error data object
-   * @returns Promise resolving to step result (without internal details)
-   * @example
-   * // With string message
-   * await step.failed('Payment processing failed');
-   * 
-   * // With error object
-   * await step.failed({ message: 'Payment processing failed', errorCode: 'TIMEOUT', retries: 2 });
-   * 
-   * // Without data
-   * await step.failed();
-   */
-  failed(messageOrData?: string | StepContext, options?: ReportOptions): Promise<StepResult>;
-
-  /**
-   * Mark step as error
-   * @param messageOrData - Error message (string) or error data object
-   * @returns Promise resolving to step result (without internal details)
-   * @example
-   * // With string message
-   * await step.error('Service unavailable');
-   * 
-   * // With error object
-   * await step.error({ message: 'Service unavailable', service: 'inventory-api', statusCode: 503 });
-   * 
-   * // Without data
-   * await step.error();
-   */
-  error(messageOrData?: string | StepContext, options?: ReportOptions): Promise<StepResult>;
+export interface KeyedStepScope extends StepScope {
+  /** Creation defaults only. Resuming preserves stored thread metadata. */
+  thread(options: Omit<ThreadCreationOptions, 'serviceName'>): void;
 }
 
 export interface InvitePartyOptions {
@@ -406,13 +329,8 @@ export class ThreadInstance {
   /** User's runtime access level in this thread (external/observer/participant/owner) */
   readonly accessLevel?: 'external' | 'observer' | 'participant' | 'owner';
 
-  /**
-   * Create a new step in this thread
-   * @param stepName - Name of the step
-   * @param serviceName - Overrides the connection's service name for this step
-   * @returns New ThreadStep instance
-   */
-  step(stepName: string, serviceName?: string): ThreadStep;
+  /** Run locally, report the final outcome, and return the callback value. */
+  step<T>(stepName: string, fn: (ctx: StepScope) => T | PromiseLike<T>): Promise<T>;
   /**
    * Ask whether this step may run next. Runs the rulebook's `before` rules with
    * `options.context`; on "allowed" the step is reserved for this invocation
@@ -469,16 +387,14 @@ export class ThreadInstance {
    */
   complete(reason?: string | Record<string, any>): Promise<ThreadEndResult>;
 
-}
-
-export interface NotificationHandlers {
-  violation?: (data: NotificationData) => void;
-  completed?: (data: NotificationData) => void;
-  failed?: (data: NotificationData) => void;
+  /** Get this thread's ID */
+  getThreadId(): string;
+  /** Get this thread's rulebook ID, or null if none */
+  getRulebookId(): string | null;
 }
 
 export class Connection {
-  /** WebSocket connection status */
+  /** Connection status (WebSocket or native gRPC) */
   readonly isConnected: boolean;
   /** GraphQL endpoint URL */
   readonly graphqlUrl: string;
@@ -486,12 +402,10 @@ export class Connection {
   /** Atomically create or resume a tenant-scoped key. Terminal threads cannot resume. */
   thread(threadKey: string, options?: ThreadCreationOptions): Promise<ThreadInstance>;
 
-  /**
-   * Create or resume the thread for threadKey and record one step on it, in a
-   * single message. Use this when nothing else needs the thread handle: no
-   * thread can be left without its step if the process closes mid-way.
-   */
-  record(threadKey: string, stepName: string, options?: RecordOptions): Promise<RecordResult>;
+  /** Create or resume by application key in the single final report. */
+  step<T>(threadKey: string, stepName: string, fn: (ctx: KeyedStepScope) => T | PromiseLike<T>): Promise<T>;
+  /** Report on an existing internal thread ID without joining. */
+  step<T>(target: { threadId: string }, stepName: string, fn: (ctx: StepScope) => T | PromiseLike<T>): Promise<T>;
 
   /**
    * Start a new thread
@@ -589,8 +503,8 @@ export class Connection {
   unsubscribe(event: string, stepIdentifier?: string): Connection;
 
   /**
-   * Close the WebSocket connection. Requests already sent get up to
-   * `timeout` ms (default 5000) to receive their replies first.
+   * Close the connection. Active step callbacks and requests get up to
+   * `timeout` ms (default 5000) to finish first.
    */
   close(options?: CloseOptions): Promise<void>;
 }
@@ -627,8 +541,8 @@ export class Threadify {
     serviceName?: string;
     debug?: boolean;
     maxInFlight?: number;
-    jobs?: ReadonlyArray<AppJobDefinition<any, any>>;
-    jobConcurrency?: number;
+    steps?: ReadonlyArray<TriggeredStepDefinition<any, any>>;
+    stepConcurrency?: number;
   }): {
     connect(serviceName?: string): Promise<Connection>;
   };
@@ -708,13 +622,13 @@ export interface JobRunMeta {
   readonly version: string;
 }
 
-export interface AppJobStepOptions<T = JobJson> {
+export interface CheckpointOptions<T = JobJson> {
   readonly context?: (res: T) => Record<string, JobJson>;
   readonly refs?: (res: T) => Record<string, string>;
   readonly privateKeys?: readonly string[];
 }
 
-export interface AppJobContext<Input extends Record<string, any> = Record<string, JobJson>> {
+export interface TriggeredStepContext<Input extends Record<string, any> = Record<string, JobJson>> extends SubStepScope {
   readonly runId: string;
   readonly run: JobRunMeta;
   readonly input: Readonly<Input>;
@@ -723,25 +637,25 @@ export interface AppJobContext<Input extends Record<string, any> = Record<string
   step<T = JobJson>(
     name: string,
     fn: () => Promise<T> | T,
-    options?: AppJobStepOptions<T>
+    options?: CheckpointOptions<T>
   ): Promise<T>;
 }
 
-export interface AppJobRetryOptions {
+export interface StepRetryOptions {
   readonly attempts?: number;
   readonly backoff?: string | number;
 }
 
-export interface AppJobOptions<Input extends Record<string, any> = Record<string, JobJson>, Output = JobJson | void> {
+export interface TriggeredStepOptions {
+  readonly triggerOnly: true;
   readonly description?: string;
   readonly version?: string | number;
   readonly inputSchema?: Record<string, any>;
   readonly timeout?: string | number;
-  readonly retries?: AppJobRetryOptions;
-  run(ctx: AppJobContext<Input>): Promise<Output> | Output;
+  readonly retries?: StepRetryOptions;
 }
 
-export interface AppJobDefinition<Input extends Record<string, any> = Record<string, JobJson>, Output = JobJson | void> {
+export interface TriggeredStepDefinition<Input extends Record<string, any> = Record<string, JobJson>, Output = JobJson | void> {
   readonly name: string;
   readonly description: string;
   readonly version: string;
@@ -749,7 +663,8 @@ export interface AppJobDefinition<Input extends Record<string, any> = Record<str
   readonly timeoutMs: number;
   readonly retryAttempts: number;
   readonly retryBackoffMs: number;
-  readonly run: (ctx: AppJobContext<Input>) => Promise<Output> | Output;
+  readonly triggerOnly: true;
+  readonly run: (ctx: TriggeredStepContext<Input>) => Promise<Output> | Output;
 }
 
 export class NonRetryableError extends Error {
@@ -757,7 +672,8 @@ export class NonRetryableError extends Error {
   constructor(message?: string);
 }
 
-export function job<Input extends Record<string, any> = Record<string, JobJson>, Output = JobJson | void>(
+export function step<Input extends Record<string, any> = Record<string, JobJson>, Output = JobJson | void>(
   name: string,
-  options: AppJobOptions<Input, Output>
-): AppJobDefinition<Input, Output>;
+  fn: (ctx: TriggeredStepContext<Input>) => Promise<Output> | Output,
+  options: TriggeredStepOptions
+): TriggeredStepDefinition<Input, Output>;

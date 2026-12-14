@@ -1,5 +1,5 @@
-import { request, awaitDecision, waitError, invocationID, waitOptions, checkedValidation, checkedOutcome } from './Wait.js';
-import { ThreadStep } from './ThreadStep.js';
+import { request, awaitDecision, waitError, invocationID, checkedOutcome } from './Wait.js';
+import { runStep, threadFields } from './ThreadStep.js';
 import { Notification } from './Notification.js';
 import { DataRetriever, ArchivedThread, ArchivedStep } from './DataRetriever.js';
 import { AppJobRunner } from './Jobs.js';
@@ -12,6 +12,17 @@ import { AppJobRunner } from './Jobs.js';
  */
 function normalizeEvent(event) {
   return typeof event === 'string' && event.startsWith('$thread.') ? event.slice(1) : event;
+}
+
+function normalizeThreadKey(key) {
+  if (typeof key !== 'string' || !key.trim()) {
+    throw new TypeError('threadKey must be a non-empty string');
+  }
+  const trimmed = key.trim();
+  if (new TextEncoder().encode(trimmed).length > 1024) {
+    throw new TypeError('threadKey exceeds 1024 bytes');
+  }
+  return trimmed;
 }
 
 /**
@@ -28,6 +39,8 @@ export class Connection {
     this.isConnected = false;
     this.activeThreads = new Map(); // Map of threadId -> thread info
     this.threads = new Map(); // Map of threadId -> ThreadInstance (for notification routing)
+    this._grantsByKey = new Map(); // Only threads with outstanding can() grants
+    this._runningSteps = 0;
 
     // Global notification handlers (step-specific) - v2.0.0 API
     // Maps event pattern to stepName to handlers
@@ -127,38 +140,12 @@ export class Connection {
    * version, label and refs; an explicitly conflicting rulebook is rejected.
    */
   async thread(threadKey, options = {}) {
-    if (typeof threadKey !== 'string' || !threadKey.trim()) {
-      throw new TypeError('threadKey must be a non-empty string');
-    }
-    threadKey = threadKey.trim();
-    if (new TextEncoder().encode(threadKey).length > 1024) {
-      throw new TypeError('threadKey exceeds 1024 bytes');
-    }
-    if (!options || typeof options !== 'object' || Array.isArray(options)) {
-      throw new TypeError('thread options must be an object');
-    }
-    const allowedOptions = new Set(['label', 'rulebook', 'serviceName', 'role', 'refs', 'tags']);
-    for (const name of Object.keys(options)) {
-      if (!allowedOptions.has(name)) throw new TypeError(`Unknown thread option: ${name}`);
-    }
-    for (const name of ['label', 'rulebook', 'serviceName', 'role']) {
-      if (options[name] !== undefined && (typeof options[name] !== 'string' || !options[name].trim())) {
-        throw new TypeError(`${name} must be a non-empty string when supplied`);
-      }
-    }
-    if (options.refs !== undefined && (!options.refs || typeof options.refs !== 'object' || Array.isArray(options.refs) ||
-        Object.entries(options.refs).some(([key, value]) => !key.trim() || typeof value !== 'string'))) {
-      throw new TypeError('refs must be an object with string values');
-    }
-    if (options.tags !== undefined && (!Array.isArray(options.tags) || options.tags.some(tag => typeof tag !== 'string' || !tag.trim()))) {
-      throw new TypeError('tags must be an array of non-empty strings');
-    }
+    threadKey = normalizeThreadKey(threadKey);
+    const fields = threadFields(options, true);
     if (!this.isConnected) throw new Error('Not connected. Call Threadify.connect() first.');
     const response = await request(this, {
       action: 'thread', threadKey,
-      label: options.label, rulebookName: options.rulebook,
-      serviceName: options.serviceName || this.serviceName,
-      refs: options.refs, tags: options.tags, role: options.role,
+      ...fields, serviceName: options.serviceName || this.serviceName,
     });
     if (!response.threadId || response.threadKey !== threadKey) {
       throw new Error('Engine returned an invalid thread identity');
@@ -172,130 +159,32 @@ export class Connection {
       refs: response.refs || {}, tags: response.tags || [],
     });
     this.threads.set(response.threadId, thread);
+    // Only a key resolved in this team's namespace can route a keyed step.
+    // A thread joined by invitation may have the same key in another team.
+    thread._localKey = threadKey;
+    if (thread.invocationGrants.size) this._grantsByKey.set(threadKey, thread);
     return thread;
   }
 
   /**
-   * Record one step on the thread named by threadKey. The Engine creates or
-   * resumes the thread and records the step in a single message, so a thread
-   * can never be left without the step that caused it (for example when the
-   * process closes between thread() and step()).
-   *
-   * @param {string} threadKey - Application-owned thread key
-   * @param {string} stepName - Step name
-   * @param {Object} [options]
-   * @param {'success'|'failed'|'error'} [options.status='success']
-   * @param {Object} [options.context] - Step context (values sent as strings)
-   * @param {string|Object} [options.message] - Message or data, as for step.success()
-   * @param {string} [options.idempotencyKey] - Defaults to the step name + context hash
-   * @param {string} [options.serviceName] - Defaults to the connection's service name
-   * @param {Object} [options.thread] - Creation defaults: label, rulebook, role, refs, tags
-   * @param {boolean} [options.waitFor] - Wait for validation, as for step.success()
-   * @param {number} [options.timeout] - Response deadline in ms (default 10000)
-   * @param {AbortSignal} [options.signal]
-   * @returns {Promise<Object>} Step result, including the resolved threadId
+   * Run locally, then report one completed event addressed by key or existing ID.
+   * No thread lookup, join or retry is performed.
    */
-  async record(threadKey, stepName, options = {}) {
-    if (typeof threadKey !== 'string' || !threadKey.trim()) {
-      throw new TypeError('threadKey must be a non-empty string');
+  async step(target, stepName, fn) {
+    if (arguments.length !== 3) throw new TypeError('Expected step(target, name, callback)');
+    if (typeof target === 'string') {
+      const key = normalizeThreadKey(target);
+      return runStep({ connection: this, threadKey: key }, stepName, fn);
     }
-    threadKey = threadKey.trim();
-    if (new TextEncoder().encode(threadKey).length > 1024) {
-      throw new TypeError('threadKey exceeds 1024 bytes');
+    if (!target || typeof target !== 'object' || Array.isArray(target) ||
+        Object.keys(target).length !== 1 || !Object.prototype.hasOwnProperty.call(target, 'threadId') ||
+        typeof target.threadId !== 'string' || !target.threadId.trim()) {
+      throw new TypeError('Expected a thread key or { threadId } with a non-empty string ID');
     }
-    if (typeof stepName !== 'string' || !stepName.trim()) {
-      throw new TypeError('stepName must be a non-empty string');
-    }
-    if (!options || typeof options !== 'object' || Array.isArray(options)) {
-      throw new TypeError('record options must be an object');
-    }
-    const allowedOptions = new Set(['status', 'context', 'message', 'idempotencyKey', 'serviceName', 'thread', 'waitFor', 'timeout', 'signal']);
-    for (const name of Object.keys(options)) {
-      if (!allowedOptions.has(name)) throw new TypeError(`Unknown record option: ${name}`);
-    }
-    const status = options.status ?? 'success';
-    if (!['success', 'failed', 'error'].includes(status)) {
-      throw new TypeError("status must be 'success', 'failed' or 'error'");
-    }
-    const threadOptions = options.thread ?? {};
-    if (!threadOptions || typeof threadOptions !== 'object' || Array.isArray(threadOptions)) {
-      throw new TypeError('thread options must be an object');
-    }
-    const allowedThread = new Set(['label', 'rulebook', 'role', 'refs', 'tags']);
-    for (const name of Object.keys(threadOptions)) {
-      if (!allowedThread.has(name)) throw new TypeError(`Unknown thread option: ${name}`);
-    }
-    for (const name of ['label', 'rulebook', 'role']) {
-      if (threadOptions[name] !== undefined && (typeof threadOptions[name] !== 'string' || !threadOptions[name].trim())) {
-        throw new TypeError(`${name} must be a non-empty string when supplied`);
-      }
-    }
-    if (threadOptions.refs !== undefined && (!threadOptions.refs || typeof threadOptions.refs !== 'object' || Array.isArray(threadOptions.refs) ||
-        Object.entries(threadOptions.refs).some(([key, value]) => !key.trim() || typeof value !== 'string'))) {
-      throw new TypeError('refs must be an object with string values');
-    }
-    if (threadOptions.tags !== undefined && (!Array.isArray(threadOptions.tags) || threadOptions.tags.some(tag => typeof tag !== 'string' || !tag.trim()))) {
-      throw new TypeError('tags must be an array of non-empty strings');
-    }
-    if (this._browserSession) {
-      throw new Error('record() is not available in browser sessions; use thread() then step()');
-    }
-    if (!this.isConnected) throw new Error('Not connected. Call Threadify.connect() first.');
-
-    // Build the event exactly as thread.step(...).success() would.
-    const step = new ThreadStep(stepName.trim(), { threadId: null, connection: this }, options.serviceName || this.serviceName);
-    if (options.context !== undefined) step.addContext(options.context);
-    if (options.idempotencyKey !== undefined) step.idempotencyKey(options.idempotencyKey);
-    step._finalize(status, options.message ?? '');
-    const { threadId: _unused, ...event } = step.event;
-    const thread = {
-      label: threadOptions.label, rulebookName: threadOptions.rulebook, role: threadOptions.role,
-      refs: threadOptions.refs, tags: threadOptions.tags,
-    };
-    const hasThreadOptions = Object.values(thread).some(value => value !== undefined);
-    const timing = { timeout: options.timeout, signal: options.signal };
-    const message = {
-      ...event,
-      threadKey,
-      ...(hasThreadOptions ? { thread } : {}),
-      ...(options.waitFor ? { waitFor: true, timeoutMs: Math.ceil(waitOptions(timing).timeout) } : {}),
-    };
-
-    let acknowledgement;
-    try {
-      acknowledgement = await request(this, message, timing);
-    } catch (error) {
-      error.idempotencyKey ??= event.idempotencyKey;
-      error.threadKey ??= threadKey;
-      if (error.isDuplicate && !options.waitFor) {
-        return {
-          stepName: event.stepName, threadId: error.response?.threadId ?? null, threadKey, status,
-          idempotencyKey: event.idempotencyKey, timestamp: event.finishedAt || event.startedAt, duplicate: true,
-        };
-      }
-      if (error.response?.message === 'Thread ID is required') {
-        error.message = 'This Engine does not accept threadKey on steps; upgrade the Engine or use thread() then step()';
-      }
-      throw error;
-    }
-    let validation;
-    if (options.waitFor) {
-      if (!acknowledgement.stepId) throw new Error('Engine did not return a step event ID');
-      try { validation = checkedValidation(acknowledgement.validation, acknowledgement.stepId); }
-      catch (error) { error.stepId = acknowledgement.stepId; throw error; }
-    }
-    return {
-      stepId: acknowledgement.stepId,
-      ...(validation ? { validation } : {}),
-      stepName: event.stepName,
-      threadId: acknowledgement.threadId,
-      threadKey,
-      status,
-      idempotencyKey: event.idempotencyKey,
-      timestamp: event.finishedAt || event.startedAt,
-    };
+    const threadId = target.threadId.trim();
+    const thread = this.threads.get(threadId) || { connection: this, threadId };
+    return runStep(thread, stepName, fn);
   }
-
 
   /**
    * Start a new thread (returns a ThreadInstance)
@@ -385,41 +274,6 @@ export class Connection {
   }
 
   /**
-   * Internal method to record events (called by ThreadStep)
-   * @private
-   */
-  _recordEvent(eventData) {
-    if (!this.threadId) {
-      console.warn('No thread selected. Call connection.thread(threadKey) first.');
-      return;
-    }
-
-    const message = {
-      action: 'recordThreadEvent',
-      ...eventData
-    };
-
-    this._send(message);
-  }
-
-  /**
-   * Get a step by name
-   * @param {string} stepName - Name of the step
-   * @returns {ThreadStep|undefined} - The step if found
-   */
-  getStep(stepName) {
-    return this.steps.get(stepName);
-  }
-
-  /**
-   * Get all steps
-   * @returns {Array<ThreadStep>} - Array of all steps
-   */
-  getAllSteps() {
-    return Array.from(this.steps.values());
-  }
-
-  /**
    * Close the thread connection
    */
   async close(options = {}) {
@@ -432,8 +286,8 @@ export class Connection {
     if (this._jobRunner) {
       await this._jobRunner.drain(timeout);
     }
-    // Let requests already sent (thread(), step reports, waits) get their
-    // replies before asking the Engine to close, bounded by the timeout.
+    // Let running callbacks submit their report and allow requests already
+    // sent to receive replies before closing, bounded by the timeout.
     await this._drainPending(timeout);
     if (this.ws.readyState !== 1) {
       this.isConnected = false;
@@ -475,7 +329,7 @@ export class Connection {
   }
 
   /**
-   * Resolve once no request is awaiting a reply, or when the timeout passes.
+   * Resolve once callbacks and pending requests finish, or at the deadline.
    * Polling runs on timers, so promise continuations that send follow-up
    * messages (for example a step after its thread() reply) are seen too.
    * @private
@@ -484,7 +338,8 @@ export class Connection {
     const deadline = Date.now() + timeout;
     return new Promise((resolve) => {
       const check = () => {
-        if (this._pendingResponseHandlers.length === 0 || this.ws.readyState !== 1 || Date.now() >= deadline) {
+        const idle = !this._runningSteps && this._pendingResponseHandlers.length === 0;
+        if (idle || this.ws.readyState !== 1 || Date.now() >= deadline) {
           resolve();
           return;
         }
@@ -1107,25 +962,14 @@ export class ThreadInstance {
     this.accessLevel = accessLevel;
     this.refs = refs;
     this.tags = []; // Tags applied at thread creation (immutable)
-    this.steps = new Map();
     this.invocationGrants = new Map();
     this.pendingWaits = new Map(); // stepName -> { resolve, reject, timeoutId, statuses }
   }
 
-  /**
-   * Create a new step in this thread
-   * @param {string} stepName - Name of the step
-   * @param {string} serviceName - Optional service name for the step
-   * @returns {ThreadStep} - New ThreadStep instance
-   */
-  step(stepName, serviceName = null) {
-    if (!stepName || typeof stepName !== 'string') {
-      throw new Error('Step name must be a non-empty string');
-    }
-
-    const step = new ThreadStep(stepName, this, serviceName || this.connection.serviceName);
-    this.steps.set(stepName, step);
-    return step;
+  /** Run a callback and send its final outcome once it settles. */
+  async step(stepName, fn) {
+    if (arguments.length !== 2) throw new TypeError('Expected step(name, callback)');
+    return runStep(this, stepName, fn);
   }
 
   /**
@@ -1206,10 +1050,11 @@ export class ThreadInstance {
    * rules with `options.context`. When they allow it, the step is reserved for
    * this invocation until you report it or call `grant.cancel()`, so two callers
    * can't act on the same "yes". Throws THREADIFY_PERMISSION_DENIED otherwise.
-   * Does not mark the step successful: report the outcome with thread.step(...).
+   * Run the reserved step with thread.step(name, fn) or connection.step(target, name, fn).
    */
   async can(stepName, options = {}) {
     if (typeof stepName !== 'string' || !stepName.trim()) throw new TypeError('Step name is required');
+    stepName = stepName.trim();
     if (options.context !== undefined && (options.context === null || typeof options.context !== 'object' || Array.isArray(options.context))) {
       throw new TypeError('Context must be a JSON object');
     }
@@ -1224,11 +1069,22 @@ export class ThreadInstance {
       cancel: async () => {
         const cancelled = await request(this.connection, { action: 'can', threadId: this.threadId, ...query, cancel: true });
         if (cancelled.decision !== 'cancelled') throw waitError('THREADIFY_PERMISSION_DENIED', cancelled.message, { decision: cancelled });
-        if (this.invocationGrants.get(stepName)?.invocationId === id) this.invocationGrants.delete(stepName);
+        if (this.invocationGrants.get(stepName)?.invocationId === id) this._takeGrant(stepName);
         return cancelled;
       }
     };
     this.invocationGrants.set(stepName, grant);
+    if (this._localKey) this.connection._grantsByKey.set(this._localKey, this);
+    return grant;
+  }
+
+  _takeGrant(stepName) {
+    const grant = this.invocationGrants.get(stepName);
+    if (!grant) return;
+    this.invocationGrants.delete(stepName);
+    if (!this.invocationGrants.size && this.connection._grantsByKey.get(this._localKey) === this) {
+      this.connection._grantsByKey.delete(this._localKey);
+    }
     return grant;
   }
 
@@ -1339,6 +1195,10 @@ export class ThreadInstance {
       pending.reject(new Error(`Thread closed while waiting for step: ${stepName}`));
     });
     this.pendingWaits.clear();
+    this.invocationGrants.clear();
+    if (this.connection._grantsByKey.get(this._localKey) === this) {
+      this.connection._grantsByKey.delete(this._localKey);
+    }
 
     // Remove from connection's thread registry
     this.connection.threads.delete(this.threadId);

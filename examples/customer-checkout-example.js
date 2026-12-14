@@ -10,93 +10,55 @@ import { Threadify } from '@threadify/sdk';
  * 4. generate_shipping_label
  * 5. send_confirmation
  *
- * Uses addRefs to attach a customer_id for cross-system lookup.
+ * Uses addRefs to attach a customerId for cross-system lookup.
  */
 
-async function runCheckout(customerId, orderId) {
-  // 1. Connect to Threadify
-  const connection = await Threadify.connect(
-    process.env.THREADIFY_ENGINE_URL || 'http://localhost:8081',
-    process.env.THREADIFY_API_KEY,
-    'checkout-service'
-  );
-
-  // 2. Create or resume the checkout using the application order ID.
+async function runCheckout(connection, customerId, orderId) {
+  // Create or resume the checkout using the application order ID.
   const thread = await connection.thread(orderId, { label: "Checkout Thread" });
-  console.log('Thread resolved:', thread.id);
+  console.log('Thread resolved:', thread.threadId);
 
-  // 3. Add external references — customer_id for support/CRM lookup
+  // Attach external references for support and CRM lookups.
   await thread.addRefs({
     customerId: customerId,
     order_id: orderId,
   });
 
-  // --- Step 1: Validate Cart ---
-  await thread.step('validate_cart')
-    .addContext({ items: '3', total: '249.97', currency: 'USD' })
-    .success();
+  await thread.step('validate_cart', ctx => {
+    ctx.addContext({ items: 3, total: 249.97, currency: 'USD' });
+  });
 
-  // --- Step 2: Check Inventory ---
-  try {
-    await checkInventory();
-    await thread.step('check_inventory')
-      .addContext({ sku_count: '3', warehouse: 'US-EAST-1' })
-      .success();
-  } catch (err) {
-    await thread.step('check_inventory')
-      .addContext({ error: err.message, sku_count: '3' })
-      .failed();
-    throw err; // Stop flow
-  }
+  await thread.step('check_inventory', ctx => {
+    ctx.addContext({ sku_count: 3, warehouse: 'US-EAST-1' });
+    return checkInventory();
+  });
 
-  // --- Step 3: Process Payment ---
-  try {
-    const payment = await processPayment(249.97);
+  const payment = await thread.step('process_payment', async ctx => {
+    ctx.addContext({ amount: 249.97, method: 'card', last4: '4242' });
+    const result = await ctx.step('authorize', () => processPayment(249.97));
+    ctx.success('Payment collected');
+    return result;
+  });
+  await thread.addRefs({ stripe_payment_id: payment.id });
 
-    // Add payment provider reference after success
-    await thread.addRefs({
-      stripe_payment_id: payment.id,
-    });
-
-    await thread.step('process_payment')
-      .addContext({ amount: '249.97', method: 'card', last4: '4242' })
-      .success();
-  } catch (err) {
-    await thread.step('process_payment')
-      .addContext({ error: err.message, amount: '249.97' })
-      .failed();
-    throw err;
-  }
-
-  // --- Step 4: Generate Shipping Label ---
-  try {
+  await thread.step('generate_shipping_label', async ctx => {
     const label = await generateShippingLabel();
-    await thread.step('generate_shipping_label')
-      .addContext({ carrier: 'UPS', tracking: label.trackingNumber })
-      .success();
-  } catch (err) {
-    await thread.step('generate_shipping_label')
-      .addContext({ error: err.message })
-      .failed();
-    throw err;
-  }
+    ctx.addContext({ carrier: 'UPS', tracking: label.trackingNumber });
+  });
 
-  // --- Step 5: Send Confirmation ---
+  // A notification failure should not prevent checkout completion.
   try {
-    await sendConfirmationEmail(customerId);
-    await thread.step('send_confirmation')
-      .addContext({ channel: 'email', template: 'order_confirmed' })
-      .success();
-  } catch (err) {
-    // Non-critical: log failure but don't throw
-    await thread.step('send_confirmation')
-      .addContext({ error: err.message, channel: 'email' })
-      .failed();
+    await thread.step('send_confirmation', ctx => {
+      ctx.addContext({ channel: 'email', template: 'order_confirmed' });
+      return sendConfirmationEmail(customerId);
+    });
+  } catch (error) {
+    console.warn('Could not complete the confirmation step', error);
   }
 
-  console.log('Checkout complete:', thread.id);
-  await thread.complete()
-  return thread.id;
+  console.log('Checkout complete:', thread.threadId);
+  await thread.complete();
+  return thread.threadId;
 }
 
 // --- Stub functions (replace with real implementations) ---
@@ -121,14 +83,15 @@ async function sendConfirmationEmail(customerId) {
   return { sent: true };
 }
 
-// Run example
-const customerId = 'cust_abc123xyz';
-runCheckout(customerId, `ORD-${Date.now()}`)
-  .then((threadId) => {
-    console.log('Done. View thread:', threadId);
-    process.exit(0);
-  })
-  .catch((err) => {
-    console.error('Checkout failed:', err.message);
-    process.exit(1);
-  });
+// Keep one connection open for the lifetime of the application.
+const connection = await Threadify.connect(
+  process.env.THREADIFY_ENGINE_URL || 'http://localhost:8081',
+  process.env.THREADIFY_API_KEY,
+  'checkout-service'
+);
+try {
+  const threadId = await runCheckout(connection, 'cust_abc123xyz', `ORD-${Date.now()}`);
+  console.log('Done. View thread:', threadId);
+} finally {
+  await connection.close();
+}

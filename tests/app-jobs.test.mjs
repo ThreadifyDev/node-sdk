@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WebSocketServer } from 'ws';
-import { Threadify, job, NonRetryableError } from '../src/index.js';
+import { Threadify, step, NonRetryableError } from '../src/index.js';
 import { _resetJobsForTesting } from '../src/Jobs.js';
 
 function startMockEngine(onMessage) {
@@ -34,7 +34,61 @@ function startMockEngine(onMessage) {
   });
 }
 
-test('app job: registers, skips checkpointed steps on replay, saves new steps, and returns output', async () => {
+test('a trigger-only definition requires triggerOnly: true', () => {
+  _resetJobsForTesting();
+  assert.throws(() => step('send_receipt', () => {}), /triggerOnly/);
+  assert.throws(() => step('send_receipt', () => {}, { triggerOnly: false }), /triggerOnly/);
+});
+
+test('a dispatched step saves its own result once and replays it after a lost completion', { timeout: 5000 }, async t => {
+  _resetJobsForTesting();
+  const saves = [];
+  let calls = 0;
+  let resolveAttempt;
+  const engine = await startMockEngine((ws, msg) => {
+    const reply = { action: msg.action, status: 'success', requestId: msg.requestId };
+    if (msg.action === 'job_step_load') {
+      assert.equal(msg.seq, 0);
+      assert.equal(msg.stepName, msg.runId);
+      reply.hit = saves.length > 0 && msg.runId === 'send_receipt';
+      if (reply.hit) reply.result = saves[0].result;
+    }
+    if (msg.action === 'job_step_save') saves.push(msg);
+    ws.send(JSON.stringify(reply));
+    if (['job_complete', 'job_fail'].includes(msg.action)) resolveAttempt(msg);
+  });
+  const receipt = step('send_receipt', ctx => {
+    calls++;
+    ctx.addContext({ order: ctx.input.order });
+    ctx.success('Receipt sent');
+    return { id: 42 };
+  }, { triggerOnly: true });
+  const declined = step('declined', ctx => ctx.failed('Declined'), { triggerOnly: true });
+  const conn = await Threadify.connect(engine.url, 'k', 'orders', { steps: [receipt, declined] });
+  t.after(async () => { await conn.close(); await engine.close(); });
+  assert.equal(calls, 0);
+  async function dispatch(name, attempt) {
+    const done = new Promise(resolve => { resolveAttempt = resolve; });
+    engine.getClient().send(JSON.stringify({
+      action: 'job_run', runId: name, job: name, leaseToken: `lease-${attempt}`,
+      attempt, input: { order: 'o1' },
+    }));
+    const message = await done;
+    await conn._jobRunner._inFlight.get(name)?.promise;
+    return message;
+  }
+  assert.deepEqual((await dispatch(receipt.name, 1)).result, { id: 42 });
+  assert.deepEqual((await dispatch(receipt.name, 2)).result, { id: 42 });
+  assert.equal(calls, 1);
+  const failure = await dispatch(declined.name, 1);
+  assert.equal(failure.retryable, false);
+  assert.equal(failure.error, 'Declined');
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].stepName, receipt.name);
+  assert.deepEqual(saves[0].context, { order: 'o1', message: 'Receipt sent' });
+});
+
+test('trigger-only step registers, skips checkpointed steps on replay, saves new steps, and returns output', async () => {
   _resetJobsForTesting();
   const seen = [];
   let completedMsg = null;
@@ -46,7 +100,7 @@ test('app job: registers, skips checkpointed steps on replay, saves new steps, a
       return;
     }
     if (msg.action === 'job_step_load') {
-      // Simulate step 1 already checkpointed from an earlier attempt!
+      // Simulate the first inner step already checkpointed from an earlier attempt!
       const hit = msg.seq === 1;
       ws.send(JSON.stringify({
         action: 'job_step_load',
@@ -70,36 +124,37 @@ test('app job: registers, skips checkpointed steps on replay, saves new steps, a
 
   let step1Ran = false;
   let step2Ran = false;
-  const fulfill = job('fulfill_paid_order', {
+  const fulfill = step('fulfill_paid_order', async ctx => {
+    ctx.success('Dispatched');
+    assert.equal(ctx.run.id, 'run-1');
+    assert.equal(ctx.run.attempt, 2);
+    assert.equal(ctx.run.version, '3');
+    assert.equal(ctx.thread.has('payment_received'), true);
+
+    const reservation = await ctx.step('inventory_reserved', () => {
+      step1Ran = true;
+      return { id: 'res-fresh', ok: true };
+    }, { refs: (r) => ({ reservation_id: r.id }) });
+
+    assert.equal(reservation.id, 'res-replayed');
+
+    const shipment = await ctx.step('shipment_dispatched', () => {
+      step2Ran = true;
+      return { trackingNumber: 'TRK-42', reservationId: reservation.id };
+    }, { privateKeys: ['reservationId'] });
+
+    return { trackingNumber: shipment.trackingNumber };
+  }, {
+    triggerOnly: true,
     description: 'Reserve stock and dispatch',
     version: '3',
     timeout: '5m',
     retries: { attempts: 4, backoff: '10s' },
-    async run(ctx) {
-      assert.equal(ctx.run.id, 'run-1');
-      assert.equal(ctx.run.attempt, 2);
-      assert.equal(ctx.run.version, '3');
-      assert.equal(ctx.thread.has('payment_received'), true);
-
-      const reservation = await ctx.step('inventory_reserved', () => {
-        step1Ran = true;
-        return { id: 'res-fresh', ok: true };
-      }, { refs: (r) => ({ reservation_id: r.id }) });
-
-      assert.equal(reservation.id, 'res-replayed');
-
-      const shipment = await ctx.step('shipment_dispatched', () => {
-        step2Ran = true;
-        return { trackingNumber: 'TRK-42', reservationId: reservation.id };
-      }, { privateKeys: ['reservationId'] });
-
-      return { trackingNumber: shipment.trackingNumber };
-    },
   });
 
   const conn = await Threadify.connect(engine.url, 'test-key', 'order-service', {
-    jobs: [fulfill],
-    jobConcurrency: 5,
+    steps: [fulfill],
+    stepConcurrency: 5,
   });
 
   const regMsg = seen.find((m) => m.action === 'register_jobs');
@@ -127,7 +182,10 @@ test('app job: registers, skips checkpointed steps on replay, saves new steps, a
   assert.equal(step2Ran, true, 'step 2 should run');
   assert.deepEqual(completedMsg?.result, { trackingNumber: 'TRK-42' });
 
-  const saveMsg = seen.find((m) => m.action === 'job_step_save');
+  const [saveMsg, root] = seen.filter(m => m.action === 'job_step_save');
+  assert.equal(root.stepName, fulfill.name);
+  assert.equal(root.seq, 0);
+  assert.deepEqual(root.context, { message: 'Dispatched' });
   assert.equal(saveMsg.stepName, 'shipment_dispatched');
   assert.deepEqual(saveMsg.privateKeys, ['reservationId']);
 
@@ -135,7 +193,7 @@ test('app job: registers, skips checkpointed steps on replay, saves new steps, a
   await engine.close();
 });
 
-test('app job: NonRetryableError sends retryable=false and graceful close sends job_release', async () => {
+test('NonRetryableError sends retryable=false and graceful close sends job_release', async () => {
   _resetJobsForTesting();
   let failMsg = null;
   let releaseMsg = null;
@@ -143,6 +201,10 @@ test('app job: NonRetryableError sends retryable=false and graceful close sends 
   const engine = await startMockEngine((ws, msg) => {
     if (msg.action === 'register_jobs') {
       ws.send(JSON.stringify({ action: 'register_jobs', status: 'success', requestId: msg.requestId, jobs: msg.jobs.map((j) => j.name) }));
+      return;
+    }
+    if (msg.action === 'job_step_load') {
+      ws.send(JSON.stringify({ action: msg.action, status: 'success', requestId: msg.requestId, hit: false }));
       return;
     }
     if (msg.action === 'job_fail') {
@@ -156,20 +218,16 @@ test('app job: NonRetryableError sends retryable=false and graceful close sends 
     }
   });
 
-  const nonRetryJob = job('out_of_stock', {
-    async run() {
-      throw new NonRetryableError('Out of stock');
-    },
-  });
-  const slowJob = job('slow_worker', {
-    async run() {
-      await new Promise((r) => setTimeout(r, 2000));
-    },
-  });
+  const nonRetryJob = step('out_of_stock', async () => {
+    throw new NonRetryableError('Out of stock');
+  }, { triggerOnly: true });
+  const slowJob = step('slow_worker', async () => {
+    await new Promise((r) => setTimeout(r, 2000));
+  }, { triggerOnly: true });
 
   const conn = await Threadify.connect(engine.url, 'test-key', 'order-service', {
-    jobs: [nonRetryJob, slowJob],
-    jobConcurrency: 4,
+    steps: [nonRetryJob, slowJob],
+    stepConcurrency: 4,
   });
 
   engine.getClient().send(JSON.stringify({
@@ -208,13 +266,13 @@ test('app job: NonRetryableError sends retryable=false and graceful close sends 
   await engine.close();
 });
 
-test('app job: duplicate job names throw and registration clash rejects connect()', async () => {
+test('duplicate step names throw and registration clash rejects connect()', async () => {
   _resetJobsForTesting();
-  job('unique_job', { async run() {} });
-  assert.throws(() => job('unique_job', { async run() {} }), /Duplicate job name/);
+  step('unique_job', () => {}, { triggerOnly: true });
+  assert.throws(() => step('unique_job', () => {}, { triggerOnly: true }), /Duplicate step name/);
 
   _resetJobsForTesting();
-  const conflictJob = job('clashing_job', { async run() {} });
+  const conflictJob = step('clashing_job', () => {}, { triggerOnly: true });
   const engine = await startMockEngine((ws, msg) => {
     if (msg.action === 'register_jobs') {
       ws.send(JSON.stringify({
@@ -228,18 +286,18 @@ test('app job: duplicate job names throw and registration clash rejects connect(
   });
 
   await assert.rejects(
-    () => Threadify.connect(engine.url, 'test-key', 'order-service', { jobs: [conflictJob] }),
+    () => Threadify.connect(engine.url, 'test-key', 'order-service', { steps: [conflictJob] }),
     /already defined as a hosted job/
   );
 
   await engine.close();
 });
 
-test('CommonJS build exports job and NonRetryableError', async () => {
+test('CommonJS build exports step and NonRetryableError', async () => {
   const { createRequire } = await import('node:module');
   const req = createRequire(import.meta.url);
   const cjs = req('../dist/index.cjs');
-  assert.equal(typeof cjs.job, 'function');
+  assert.equal(typeof cjs.step, 'function');
   assert.equal(typeof cjs.NonRetryableError, 'function');
   const err = new cjs.NonRetryableError('boom');
   assert.equal(err.name, 'NonRetryableError');

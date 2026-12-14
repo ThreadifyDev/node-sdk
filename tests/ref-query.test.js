@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { DataRetriever } from '../src/DataRetriever.js';
+import { ArchivedStep, DataRetriever } from '../src/DataRetriever.js';
 import { Connection } from '../src/Thread.js';
 
 const require = createRequire(import.meta.url);
@@ -41,6 +41,20 @@ for (const [format, Retriever] of [['ESM', DataRetriever], ['CommonJS', cjs.Data
       await assert.rejects(reader.getThreadsByRef(refs), TypeError);
       await assert.rejects(reader.getThreadByRef(refs), TypeError);
     }
+  });
+}
+
+for (const [format, Step] of [['ESM', ArchivedStep], ['CommonJS', cjs.ArchivedStep]]) {
+  test(`${format}: archived substeps use the GraphQL thread ID type`, async () => {
+    const subSteps = [{name: 'authorize', status: 'success'}];
+    const step = new Step({threadId: 'thread-1', stepName: 'payment'}, {
+      async query(query, variables) {
+        assert.match(query, /\$threadId:\s*ID!/);
+        assert.equal(variables.threadId, 'thread-1');
+        return {thread: {steps: [{subSteps}]}};
+      },
+    });
+    assert.deepEqual(await step.subSteps(), subSteps);
   });
 }
 

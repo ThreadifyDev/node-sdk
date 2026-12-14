@@ -2,7 +2,17 @@
 
 All notable changes to the Threadify SDK will be documented in this file.
 
-## [Unreleased]
+## [0.7.0]
+
+### Callback steps (breaking)
+
+- Register trigger-only steps with `step(name, fn, { triggerOnly: true })` and `steps`. Queue a run from a rulebook with `ctx.triggerStep(name, input)`.
+- Use `thread.step(name, fn)` or `connection.step(keyOrId, name, fn)`. The SDK
+  returns the callback value and sends one final report, including any nested
+  `ctx.step()` calls. A thrown error is reported and rethrown.
+- Removed the step builder and `connection.record()`. Use `ctx.success()`,
+  `ctx.failed()` and `ctx.error()` to set a local outcome. Use `ctx.waitFor()`
+  for validation and read `ctx.result` after awaiting the step.
 
 ### Added
 - Opt-in `transport: 'grpc'` for native Node gRPC and browser gRPC-Web, using
@@ -11,15 +21,16 @@ All notable changes to the Threadify SDK will be documented in this file.
   Native notifications use a server stream; acknowledgements and browser
   operations use unary RPCs. Deadlines and cancellation reach the Engine.
   WebSocket remains the compatibility default, with no automatic fallback.
-- `mark(span, stepName, { threadKey, context })` marks an OpenTelemetry span as
-  a Threadify step (`threadify.step_name`, optional `threadify.thread_key` and
-  `threadify.context.*`). Marked spans are captured without ticking them in
-  Connectors -> OpenTelemetry. Also exported from the browser build.
+- Browser sessions now support keyed `connection.step(threadKey, stepName, fn)`
+  when the browser capability grant allows `startThread`, `recordThreadEvent`,
+  and the exact `threadKey`.
+- `connection.close({ timeout })` drains active step callbacks and triggered-step
+  runs in addition to in-flight requests.
 
 ### Changed (breaking)
 - "Contract" is now "rulebook" everywhere, with no aliases. Requires an Engine
   with the same rename.
-  - The `contract` thread option (on `thread()` and `record()`'s `thread`
+  - The `contract` thread option (on `thread()` and `ctx.thread()`
     defaults) is now `rulebook`.
   - `contractId`, `contractName` and `contractVersion` on threads,
     notifications and query results are now `rulebookId`, `rulebookName` and
@@ -37,8 +48,12 @@ All notable changes to the Threadify SDK will be documented in this file.
   `THREADIFY_VALIDATION_UNAVAILABLE` otherwise.
 
 ### Removed
+- In-SDK OpenTelemetry exporter (`OtelSpanExporter`), `mark()`, and
+  `MarkSpanOptions`/`MarkableSpan` browser type exports (moved to standalone
+  `threadify-otel`).
+- `RecordOptions`, `RecordThreadOptions`, and `RecordResult` types.
 - `thread.captureAction()` and `capture.capture()`. Browser steps are declared
-  in code: call `thread.step(name)` or mark the element with
+  in code: call `thread.step(name, fn)` or mark the element with
   `data-threadify-step`.
 - Auto capture of unmarked elements, the `steps` option and the `include` list
   on `autoCapture()` / `capture.scope()`, and `data-threadify-action`. Auto
@@ -49,8 +64,10 @@ All notable changes to the Threadify SDK will be documented in this file.
   `thread.waitFor(stepName, { stepId })` in place of `waitForValidation`.
 - The `step_candidate` classification from `captureAction()`; the Engine never
   produced it.
-- The `examples/browser-live` sample. It needed a Gherkin contract and the
-  removed GraphQL `can`/`should`/`next` queries.
+- The `examples/browser-live` sample.
+
+### Fixed
+- `ArchivedStep.subSteps()` now passes `$threadId: ID!` to match the Engine GraphQL schema.
 
 Needs an Engine that supports the `can` action and looking-back `waitFor`.
 

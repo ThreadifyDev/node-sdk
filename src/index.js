@@ -4,15 +4,15 @@ import { Notification } from './Notification.js';
 import { DataRetriever } from './DataRetriever.js';
 import { engineEndpoints } from './Endpoints.js';
 import { GrpcSocket } from './GrpcSocket.js';
-import { job, NonRetryableError, markSdkConnected } from './Jobs.js';
+import { step, NonRetryableError, markSdkConnected } from './Jobs.js';
 
 /**
  * @typedef {Object} ThreadifyConnectOptions
  * @property {boolean} [debug=false] - Enable debug logging
  * @property {number} [maxInFlight=10] - Maximum number of unACKed notifications (1-100)
  * @property {'websocket'|'grpc'} [transport='websocket'] - Explicit transport selection; never falls back
- * @property {Array<import('./Jobs.js').AppJobDefinition>} [jobs=[]] - App jobs to register on connect
- * @property {number} [jobConcurrency=10] - Maximum concurrent app job runs for this worker (1-100)
+ * @property {Array<import('../index.js').TriggeredStepDefinition>} [steps=[]] - Triggered steps to register on connect
+ * @property {number} [stepConcurrency=10] - Maximum concurrent triggered step runs for this worker (1-100)
  */
 
 /**
@@ -62,8 +62,8 @@ export class Threadify {
       debug = false,
       maxInFlight = 10,
       transport = 'websocket',
-      jobs = [],
-      jobConcurrency = 10
+      steps = [],
+      stepConcurrency = 10
     } = options;
 
     if (!['websocket', 'grpc'].includes(transport)) throw new TypeError('transport must be websocket or grpc');
@@ -72,11 +72,11 @@ export class Threadify {
     if (maxInFlight < 1 || maxInFlight > 100) {
       throw new Error('maxInFlight must be between 1 and 100');
     }
-    if (jobs !== undefined && !Array.isArray(jobs)) {
-      throw new TypeError('jobs must be an array of job(...) definitions');
+    if (steps !== undefined && !Array.isArray(steps)) {
+      throw new TypeError('steps must be an array of step(...) definitions');
     }
-    if (!Number.isInteger(jobConcurrency) || jobConcurrency < 1 || jobConcurrency > 100) {
-      throw new TypeError('jobConcurrency must be an integer between 1 and 100');
+    if (!Number.isInteger(stepConcurrency) || stepConcurrency < 1 || stepConcurrency > 100) {
+      throw new TypeError('stepConcurrency must be an integer between 1 and 100');
     }
     markSdkConnected();
 
@@ -119,8 +119,8 @@ export class Threadify {
               connection.isConnected = true;
               connection._debugLog('Connection successful');
               clearTimeout(timeout);
-              if (jobs.length > 0) {
-                connection._jobRunner.register(jobs, jobConcurrency).then(
+              if (steps.length > 0) {
+                connection._jobRunner.register(steps, stepConcurrency).then(
                   () => {
                     settled = true;
                     resolve(connection);
@@ -187,6 +187,8 @@ export class Threadify {
    * @param {string} [config.serviceName] - Service name
    * @param {boolean} [config.debug] - Enable debug logging
    * @param {number} [config.maxInFlight] - Maximum unACKed notifications
+   * @param {Array<import('../index.js').TriggeredStepDefinition>} [config.steps] - Trigger-only steps
+   * @param {number} [config.stepConcurrency] - Maximum concurrent triggered runs
    * @returns {Object} - Threadify instance with connect method
    */
   static create(config) {
@@ -196,8 +198,8 @@ export class Threadify {
           debug: config.debug,
           maxInFlight: config.maxInFlight,
           transport: config.transport,
-          jobs: config.jobs,
-          jobConcurrency: config.jobConcurrency
+          steps: config.steps,
+          stepConcurrency: config.stepConcurrency
         });
       }
     };
@@ -207,5 +209,5 @@ export class Threadify {
 // Export for CommonJS compatibility
 export default Threadify;
 
-// Export classes and job helpers for direct usage (DataRetriever is now internal)
-export { Connection, ThreadInstance, Notification, job, NonRetryableError };
+// Export classes and step helpers for direct usage (DataRetriever is now internal)
+export { Connection, ThreadInstance, Notification, step, NonRetryableError };

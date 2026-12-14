@@ -26,9 +26,13 @@ try {
   const checks = `
     import assert from 'node:assert/strict';
     import { createRequire } from 'node:module';
-    import { Threadify as esm } from '@threadify/sdk';
+    import { Threadify as esm, step } from '@threadify/sdk';
     import { ThreadifyBrowser } from '@threadify/sdk/browser';
-    const { Threadify: cjs } = createRequire(import.meta.url)('@threadify/sdk');
+    const { Threadify: cjs, step: cjsStep } = createRequire(import.meta.url)('@threadify/sdk');
+    for (const define of [step, cjsStep]) {
+      const receipt = define('send_receipt', () => assert.fail('ran during registration'), { triggerOnly: true });
+      assert.equal(receipt.name, 'send_receipt');
+    }
     assert.equal(typeof esm.connect, 'function');
     assert.equal(typeof cjs.connect, 'function');
     assert.equal(typeof ThreadifyBrowser.connect, 'function');

@@ -288,7 +288,7 @@ export class ArchivedStep {
   async subSteps() {
     const query = `
       query GetStepSubSteps(
-        $threadId: String!
+        $threadId: ID!
         $stepName: String!
         $idempotencyKey: String
       ) {

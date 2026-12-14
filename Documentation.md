@@ -16,17 +16,16 @@ import { Threadify } from '@threadify/sdk';
 // Connect to your Engine with your API key
 const connection = await Threadify.connect('https://threadify.example.com', 'your-api-key', 'my-service');
 
-// Start tracking a workflow
-const thread = await connection.thread('order:ORD-12345', { label: 'Order checkout' });
+// Run the work before reporting the first step on this key.
+const order = await connection.step('order:ORD-12345', 'order_placed', async ctx => {
+  ctx.thread({ label: 'Order checkout' });
+  const order = await createOrder();
+  ctx.addContext({ orderId: order.id, amount: order.amount });
+  return order;
+});
 
-// Record each step with full context
-await thread.step('order_placed')
-  .addContext({ orderId: 'ORD-12345', amount: 99.99 })
-  .success();
-
-await thread.step('payment_processed')
-  .addContext({ paymentId: 'PAY-67890' })
-  .success();
+const payment = await connection.step('order:ORD-12345', 'payment_processed',
+  () => processPayment(order));
 ```
 
 ---
@@ -35,6 +34,33 @@ The Engine URL is the first argument and is required: use the URL from
 **Settings → Engine**. The SDK derives its WebSocket and GraphQL paths
 automatically, including any proxy prefix. `Threadify.create({ engineUrl, apiKey, serviceName })`
 takes the same URL.
+
+### Immediate step lifecycle
+
+`connection.step(key, name, fn)` creates or resumes the thread in its final
+report. For an existing internal ID, call `connection.step({ threadId }, name, fn)`.
+When you have a handle, use `thread.step(name, fn)`. All three forms require
+a callback and return its value after the report is acknowledged. Sending the
+report requires a compatible Engine. The SDK does not retry or join separately.
+
+- `ctx.success(message)`, `ctx.failed(message)` and `ctx.error(message)` set a local
+  outcome. They also accept a metadata object. The last mark wins on normal
+  return. With no mark, a normal return counts as success.
+- Exceptions are reported as errors and rethrown. The SDK sends a generic
+  message unless you explicitly supply a failure or error message. It never
+  automatically stores the return value or the exception.
+- `ctx.addContext(data)` merges stringified fields for validation and metrics.
+  `ctx.serviceName(name)` and `ctx.idempotencyKey(key)` apply to this report.
+- `ctx.thread({ label, rulebook, role, refs, tags })` sets creation defaults when
+  reporting by key. If you need a permission check before the callback, open
+  the thread and call `thread.can()` first.
+- `await ctx.step(name, fn)` measures a child and buffers its outcome on the
+  parent. Each child supports local outcome marks and `addContext`. Await all
+  children before returning. Use `ctx.subStep(name, payload, status)` for an
+  already completed operation.
+- `ctx.waitFor({ timeout, signal })` requests validation with the final report.
+  After `await thread.step(...)`, the retained `ctx.result` holds the event ID
+  and any requested validation.
 
 ## Create or resume by thread key
 
@@ -48,10 +74,11 @@ const thread = await connection.thread(sessionId, {
 
 // Another request or worker only needs the application's session ID.
 const resumed = await connection.thread(sessionId);
-await resumed.step('tool_call')
-  .idempotencyKey(toolCallId)
-  .addContext({ tool: 'search' })
-  .success();
+await resumed.step('tool_call', ctx => {
+  ctx.idempotencyKey(toolCallId);
+  ctx.addContext({ tool: 'search' });
+  return search(query);
+});
 ```
 
 `thread(threadKey, options?)` atomically creates or resumes a thread within the
@@ -81,7 +108,7 @@ For OpenTelemetry spans, use the standalone `threadify-otel` collector binary
 ## Core Concepts
 
 ### 1. **Connection**
-A WebSocket connection to the Threadify Engine. Manages authentication and message routing.
+One shared WebSocket or gRPC connection handles authentication, reports, subscriptions and trigger-only steps for a service.
 
 ### 2. **Thread**
 A workflow execution instance. Can be rulebook-based (with validation rules) or free-form.
@@ -90,39 +117,26 @@ A workflow execution instance. Can be rulebook-based (with validation rules) or 
 An atomic unit of work within a thread. Steps have:
 - **Name**: Identifies the step type
 - **Context**: Business data associated with the step
-- **Status**: `in_progress`, `success`, `failed`, `error`, `skipped`
+- **Status**: `success`, `failed`, `error`
 - **Idempotency**: Automatic deduplication based on name + context
 
 ### 4. **Rulebook**
-A YAML-defined workflow specification that enforces validation rules for your threads. Rulebooks define the structure and requirements of your workflows.
+Define rules in TypeScript with `@threadify/rules`. Attach the rulebook by name when creating a thread. Use `order_fulfillment:2` to pin version 2 explicitly. The following rule queues the [registered receipt step](#run-a-step-only-when-threadify-triggers-it).
 
-**What Rulebooks Provide:**
-- **Entry Points**: Which steps can start a thread
-- **Step Definitions**: Valid step names and their requirements
-- **Required Context**: Business data fields that must be present
-- **Role-Based Access**: Which services/roles can execute each step
-- **Validation Rules**: Automatic checking of workflow correctness
+```ts
+import { rulebook, buildRule } from "@threadify/rules";
 
-**Rulebook Formats:**
-- `rulebookName` - Uses the latest version
-- `rulebookName:version` - Uses a specific version (e.g., `order_fulfillment:v2`)
-
-**Example Rulebook (YAML):**
-```yaml
-name: order_fulfillment
-version: "1.0"
-entry_points:
-  - order_placed
-steps:
-  order_placed:
-    roles: [merchant]
-    business_context:
-      required: [order_id, product_id, quantity]
-      optional: [customer_notes]
-  payment_processed:
-    roles: [merchant, payment_service]
-    business_context:
-      required: [payment_id, amount]
+export default rulebook("order_fulfillment", [
+  buildRule("Send a receipt for a successful payment", {
+    on: "payment_processed",
+    check(ctx) {
+      if (ctx.step?.status !== "success") return;
+      const orderId = ctx.thread.refs.order_id;
+      if (!orderId) return ctx.violate("Missing order ID");
+      ctx.triggerStep("send_receipt", { orderId });
+    },
+  }),
+]);
 ```
 
 ### 5. **Joining Threads**
@@ -141,6 +155,27 @@ There are two ways to join an existing thread:
 
 ---
 
+## Run a step only when Threadify triggers it
+
+Register the callback once on the shared connection at startup. In a rulebook,
+call `ctx.triggerStep("send_receipt", { orderId })` to queue it. The SDK runs
+the callback on dispatch and checkpoints `send_receipt` when it succeeds.
+
+```js
+import { Threadify, step } from "@threadify/sdk";
+
+const sendReceipt = step("send_receipt", async ctx => {
+  await emailReceipt(ctx.input.orderId, { idempotencyKey: ctx.run.id });
+  ctx.success("Receipt sent");
+}, { triggerOnly: true });
+
+const conn = await Threadify.connect(engineUrl, apiKey, "orders", {
+  steps: [sendReceipt],
+});
+```
+
+A thrown error allows a retry. Use `ctx.failed` for a permanent rejection. Inside the callback, `await ctx.step(name, fn)` saves an additional checkpoint. See the [matching rulebook](https://docs.threadify.dev/core-concepts/jobs/app-jobs#trigger-it-from-a-rule).
+
 ## Common Scenarios
 
 ### Track a Simple Workflow
@@ -149,52 +184,30 @@ There are two ways to join an existing thread:
 const connection = await Threadify.connect('https://threadify.example.com', 'your-api-key');
 const thread = await connection.thread('order:ORD-123');
 
-// Each step is automatically validated and tracked
-await thread.step('order_received')
-  .addContext({ orderId: 'ORD-123', total: 299.99 })
-  .success();
-
-await thread.step('inventory_checked')
-  .addContext({ inStock: true, warehouse: 'US-EAST' })
-  .success();
-
-await thread.step('payment_captured')
-  .addContext({ paymentId: 'ch_abc123', amount: 299.99 })
-  .success();
+await thread.step('order_received', ctx => ctx.addContext({ orderId: 'ORD-123', total: 299.99 }));
+await thread.step('inventory_checked', ctx => ctx.addContext({ inStock: true, warehouse: 'US-EAST' }));
+await thread.step('payment_captured', ctx => ctx.addContext({ paymentId: 'ch_abc123', amount: 299.99 }));
 ```
 
 ### Link to External Systems
 
 ```javascript
-// Connect your workflow to Stripe, Shopify, etc.
-await thread.step('process_payment')
-  .addContext({ amount: 299.99, currency: 'USD' })
-  .addRefs({
-    stripe_payment_id: 'pi_abc123',
-    shopify_order_id: '12345',
-    customer_email: 'customer@example.com'
-  })
-  .success();
-
-// Now you can trace from Stripe back to your workflow instantly
+const payment = await thread.step('process_payment', ctx => {
+  ctx.addContext({ amount: 299.99, currency: 'USD' });
+  return processPayment(orderId);
+});
+await thread.addRefs({ stripe_payment_id: payment.id, shopify_order_id: '12345' });
 ```
 
 ### Handle Failures Gracefully
 
 ```javascript
-try {
-  await processPayment(orderId);
-  await thread.step('payment_processed')
-    .addContext({ orderId, status: 'success' })
-    .success();
-} catch (error) {
-  // Threadify tracks failures too
-  await thread.step('payment_processed')
-    .addContext({ orderId, error: error.message })
-    .failed('Payment gateway timeout');
-  
-  // You'll get notified automatically if this violates your workflow rules
-}
+const result = await thread.step('payment_processed', async ctx => {
+  const payment = await processPayment(orderId);
+  ctx.addContext({ orderId });
+  if (payment.declined) ctx.failed('Card declined');
+  return payment;
+});
 ```
 
 ### Work with Rulebooks (Predefined Workflows)
@@ -205,32 +218,29 @@ Rulebooks enforce workflow structure and validate your steps automatically.
 // Create an order with the latest version of its rulebook.
 const thread = await connection.thread('order:ORD-123', {
   label: 'Order ORD-123', rulebook: 'order_fulfillment', serviceName: 'merchant',
+  refs: { order_id: 'ORD-123' },
 });
 
 // Choose a specific rulebook version for a different order.
 const thread2 = await connection.thread('order:ORD-124', {
   label: 'Order ORD-124', rulebook: 'order_fulfillment:2', serviceName: 'merchant',
+  refs: { order_id: 'ORD-124' },
 });
 
 // Later requests load ORD-123's stored rulebook and pinned version.
 const resumed = await connection.thread('order:ORD-123');
 
-// Rulebook validates: entry point, required fields, role access
-await thread.step('order_placed')
-  .addContext({ 
-    order_id: 'ORD-123',      // Required by rulebook
-    product_id: 'PROD-456',   // Required by rulebook
-    quantity: '2'             // Required by rulebook
-  })
-  .success();
+await thread.step('order_placed', ctx => {
+  ctx.addContext({ order_id: 'ORD-123', product_id: 'PROD-456', quantity: '2' });
+  ctx.waitFor();
+});
 
-// Rulebook ensures this is a valid next step for your role
-await thread.step('payment_processed')
-  .addContext({ 
-    payment_id: 'PAY-789',
-    amount: '99.99'
-  })
-  .success();
+const payment = await thread.step('payment_processed', ctx => {
+  ctx.addContext({ payment_id: 'PAY-789', amount: '99.99' });
+  ctx.waitFor();
+  return ctx;
+});
+console.log(payment.result.validation);
 ```
 
 ### Join an Existing Thread
@@ -255,12 +265,9 @@ const thread = await connection.join(invitation.token);
 const sameTeamThread = await connection.join('thread-uuid-123', 'logistics');
 
 // Once joined, continue the workflow
-await thread.step('shipment_created')
-  .addContext({ 
-    trackingNumber: 'TRACK-456',
-    carrier: 'FedEx'
-  })
-  .success();
+await thread.step('shipment_created', ctx => {
+  ctx.addContext({ trackingNumber: 'TRACK-456', carrier: 'FedEx' });
+});
 ```
 
 ---
@@ -282,7 +289,7 @@ await thread.step('shipment_created')
    - [Subscribing to Notifications](#subscribing-to-notifications)
    - [Notification Object](#notification-object)
    - [Subscription Patterns](#subscription-patterns)
-   - [Flow Control & HPA Support](#flow-control)
+   - [Flow Control & HPA Support](#flow-control--hpa-support)
 5. [Support](#support)
 
 ---
@@ -344,39 +351,17 @@ const filtered = await connection.getThreadsByRef({
 
 ### ArchivedThread Methods
 
-#### `thread.steps(filters)`
+#### `thread.steps(identifier?, options?)`
 
-Get all steps for this thread, optionally filtered.
+Call `steps` on the archive returned by `connection.getThread(threadId)`.
+It returns an array of matching steps, which can be empty. Pass the step name
+or `stepName:idempotencyKey` first and an optional status filter second.
 
-**Parameters:**
-- `filters` (object, optional):
-  - `stepName` (string): Filter by step name
-  - `idempotencyKey` (string): Filter by idempotency key
-
-**Returns:** `Promise<Array<ArchivedStep>>`
-
-**Example:**
 ```javascript
-const allSteps = await thread.steps(); // all steps
-const stepsByName = await thread.steps({ stepName: 'order_placed' }); // filter by name
-const stepsByNameAndIdemp = await thread.steps({ stepName: 'order_placed', idempotencyKey: 'order-123' }); // filter by name and idempKey
-```
-
----
-
-#### `thread.getStep(stepIdentifier)`
-
-Get a specific step by name or "name:idempotencyKey".
-
-**Parameters:**
-- `stepIdentifier` (string, required): Step name or "stepName:idempKey"
-
-**Returns:** `Promise<ArchivedStep>`
-
-**Example:**
-```javascript
-const step = await thread.getStep('order_placed'); // by step name
-const stepWithIdemp = await thread.getStep('order_placed:order-123'); // by stepName:idempKey
+const allSteps = await thread.steps();
+const payments = await thread.steps('payment_processed', { status: 'success' });
+const [order] = await thread.steps('order_placed:order-123');
+if (order) console.log(order.status);
 ```
 
 ---
@@ -412,38 +397,18 @@ Get complete thread picture with all nested data in a **single GraphQL query**. 
   - `stepName` (string): Filter steps by name
   - `idempotencyKey` (string): Filter steps by idempotency key
 
-**Returns:** `Promise<Object>` with structure:
+The response contains thread metadata, `steps` with nested `history` arrays, and `validationResults`. Read these arrays directly.
+
 ```javascript
-{
-  id, rulebookId, rulebookVersion, rulebookName,
-  ownerId, companyId, status, lastHash, refs,
-  startedAt, completedAt, error,
-  steps: [{
-    threadId, stepName, idempotencyKey, status,
-    retryCount, firstSeenAt, lastUpdatedAt,
-    latestStepID, previousStep,
-    history: [{ attempt, timestamp, status, context, duration, error }]
-  }],
-  validationResults: [{
-    validationId, threadId, stepId, stepName,
-    idempotencyKey, timestamp, overallStatus,
-    hasCriticalViolation, criticalCount, warningCount,
-    validations: [{ type, message, field, expected, actual, rule }]
-  }]
+const { steps, validationResults } = await thread.getCompleteData({
+  stepHistoryLimit: 50,
+  validationLimit: 10,
+});
+for (const step of steps) {
+  console.log(step.stepName, step.status, step.history);
 }
+console.log(validationResults);
 ```
-
-**Example:**
-```javascript
-const completeData = await thread.getCompleteData({ stepHistoryLimit: 50, validationLimit: 10 });
-// completeData.steps, completeData.validationResults, etc.
-```
-
-**Benefits:**
-- ✅ Single network request (much faster)
-- ✅ Atomic data snapshot
-- ✅ Reduced server load
-- ✅ Perfect for dashboards and audit trails
 
 ---
 
@@ -466,9 +431,14 @@ Get execution history for this step.
 
 **Example:**
 ```javascript
-const step = await thread.getStep('order_placed');
-const history = await step.history({ limit: 100 }); // all history
-const filtered = await step.history({ limit: 10, activityType: 'step_recorded', startAt: '2026-01-01T00:00:00Z' }); // filtered
+const [step] = await thread.steps('order_placed');
+if (step) {
+  const history = await step.history({ limit: 100 });
+  const filtered = await step.history({
+    limit: 10, activityType: 'step_recorded', startAt: '2026-01-01T00:00:00Z',
+  });
+  console.log(history, filtered);
+}
 ```
 
 ---
@@ -478,7 +448,7 @@ const filtered = await step.history({ limit: 10, activityType: 'step_recorded', 
 ### Example: Complete Thread Audit Trail
 
 ```javascript
-import { Threadify } from 'threadify-sdk';
+import { Threadify } from '@threadify/sdk';
 
 const connection = await Threadify.connect('https://threadify.example.com', 'api-key', 'audit-service');
 
@@ -537,10 +507,10 @@ for (const thread of threads) {
 
 ```javascript
 const thread = await connection.getThread('thread-uuid');
-const step = await thread.getStep('payment_processing');
+const [step] = await thread.steps('payment_processing');
 
 // Get detailed history
-const history = await step.history({ limit: 50 });
+const history = step ? await step.history({ limit: 50 }) : [];
 
 console.log(`Payment Processing - ${history.length} attempts`);
 
@@ -556,7 +526,7 @@ failures.forEach(f => {
 
 ## Real-Time Notifications
 
-Threadify provides a push-based notification system for real-time validation alerts. Notifications are delivered via WebSocket with automatic deduplication and flow control.
+Threadify provides a push-based notification system for real-time validation alerts. Notifications are delivered via WebSocket or native gRPC (`transport: 'grpc'`) with automatic deduplication and flow control.
 
 ### Connecting with Notifications
 
@@ -566,124 +536,48 @@ Notifications are enabled automatically when you connect. Use the `maxInFlight` 
 
 ### Subscribing to Notifications
 
-Subscribe to validation events using these methods:
+Use `connection.subscribe(event, stepName, handler)` for step and rule events.
+A handler receives a notification and acknowledges it after processing.
+To queue service work with retries, [register a trigger-only step](#run-a-step-only-when-threadify-triggers-it).
 
-- **`connection.onViolation(stepName, handler)`** - Validation violations
-- **`connection.onCompleted(stepName, handler)`** - Successful completions
-- **`connection.onFailed(stepName, handler)`** - Step failures
-
-**Parameters:**
-- `stepName` (string): Step name or "rulebook@stepName" for rulebook-specific
-- `handler` (function): Callback `(notification) => {}`
-
-**Example:**
 ```javascript
-// All rulebooks
-connection.onViolation('order_placed', (notification) => {
-  console.log('Violation:', notification.message);
-  notification.ack(); // IMPORTANT: Must ACK
-});
-
-// Rulebook-specific
-connection.onViolation('product_delivery@order_placed', (notification) => {
-  console.log('Product delivery violation');
+connection.subscribe('rule.violated', 'order_placed', async notification => {
+  await logToDatabase(notification);
   notification.ack();
 });
 ```
-
----
 
 ### Notification Object
 
-Each notification has the following properties:
-
-```javascript
-{
-  notificationId: 'uuid',           // Unique notification ID
-  threadId: 'uuid',                 // Thread ID
-  stepId: 'uuid',                   // Step ID
-  stepName: 'order_placed',         // Step name
-  ownerId: 'user-123',              // Owner ID
-  rulebookName: 'product_delivery', // Rulebook name (or empty)
-  stepStatus: 'success',            // Step status: success, failed, error
-  status: 'violated',               // Validation status: passed, violated
-  violationType: 'timeout',         // Type of violation (if any)
-  severity: 'critical',             // Severity: info, warning, critical
-  message: 'Step timeout exceeded', // Human-readable message
-  details: {},                      // Additional details
-  timestamp: '2026-01-19T...',      // ISO timestamp
-  
-  // Methods
-  ack()                             // Acknowledge notification
-}
-```
-
----
+Read `notificationId`, `threadId`, `stepId`, `stepName`, `rulebookName` and `ownerId`
+to identify the event. `stepStatus` describes the operation and `status` describes
+its evaluation. A violation can include `violationType`, `severity`, `message`
+and `details`. `timestamp` is a JavaScript `Date`.
 
 ### Notification Methods
 
-#### `notification.ack()`
-
-Acknowledge receipt and processing of the notification. **You must call this** to prevent redelivery.
-
-**Example:**
-```javascript
-connection.onViolation('order_placed', (notification) => {
-  // Process the notification
-  logToDatabase(notification);
-  
-  // ACK to confirm processing
-  notification.ack();
-});
-```
-
-**Important:**
-- ⚠️ If you don't ACK within 30 seconds, the notification will be redelivered
-- ⚠️ After 3 failed deliveries, the notification moves to the Dead Letter Queue
-- ✅ ACK is idempotent - safe to call multiple times
-
----
+Call `notification.ack()` once processing succeeds. Use `notificationId` to
+deduplicate redeliveries if a worker disconnects before acknowledging.
 
 ### Subscription Patterns
 
-**Wildcard (all rulebooks):**
 ```javascript
-connection.onViolation('order_placed', handler); // Any rulebook
-```
+const logEvent = notification => {
+  console.log(notification.threadId, notification.status);
+  notification.ack();
+};
 
-**Rulebook-specific:**
-```javascript
-connection.onViolation('product_delivery@order_placed', handler); // Specific rulebook only
+connection.subscribe('rule.violated', 'product_delivery@order_placed', logEvent);
+connection.subscribe('step.success', 'order_placed', logEvent);
+connection.subscribe('step.failed', 'order_placed', logEvent);
+connection.subscribe('thread.completed', logEvent);
 ```
-
-**Multiple events:**
-```javascript
-connection.onViolation('order_placed', handleViolation);
-connection.onCompleted('order_placed', handleSuccess);
-connection.onFailed('order_placed', handleFailure);
-```
-
----
 
 ### Flow Control & HPA Support
 
-**Flow Control:** Set `maxInFlight` to limit pending notifications (prevents overwhelming client)
-
-**HPA-Safe:** Each notification delivered to **exactly one pod** - no duplicate processing, automatic load balancing
-
-**Error Handling:**
-```javascript
-connection.onViolation('order_placed', async (notification) => {
-  try {
-    await processViolation(notification);
-    notification.ack();  // ACK on success
-  } catch (error) {
-    // Don't ACK - notification redelivered after 30s (max 3 attempts)
-  }
-});
-```
-
----
+Set `maxInFlight` on the shared connection to limit unacknowledged deliveries.
+See [subscriptions and acknowledgement](https://docs.threadify.dev/core-concepts/notifications/subscribing)
+for event filters and retry behavior.
 
 ## OpenTelemetry
 
@@ -694,7 +588,7 @@ OpenTelemetry ingestion is handled by the standalone [`threadify-otel`](https://
 ## Support
 
 For issues, questions, or contributions:
-- GitHub: [ThreadifyEngine Repository]
-- Documentation: This file
+- GitHub: [ThreadifyDev/node-sdk](https://github.com/ThreadifyDev/node-sdk)
+- Documentation: [docs.threadify.dev](https://docs.threadify.dev)
 
 ---

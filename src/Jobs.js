@@ -1,4 +1,5 @@
 import { request } from './Wait.js';
+import { invoke } from './ThreadStep.js';
 
 const JOB_MARK = Symbol('threadify.appJob');
 const definedJobNames = new Set();
@@ -6,7 +7,7 @@ let hasConnectedOnce = false;
 
 /**
  * Mark that Threadify.connect() has been called in this process.
- * Defining jobs afterwards emits a warning because they will not survive restarts.
+ * Defining steps afterwards emits a warning because they will not survive restarts.
  */
 export function markSdkConnected() {
   hasConnectedOnce = true;
@@ -21,7 +22,7 @@ export function _resetJobsForTesting() {
 }
 
 /**
- * Throw inside a job's run(ctx) to fail the run immediately without retrying.
+ * Throw inside a triggered step to fail the run immediately without retrying.
  */
 export class NonRetryableError extends Error {
   constructor(message = 'Non-retryable job error') {
@@ -138,31 +139,22 @@ function buildThreadView(data = {}) {
   });
 }
 
-/**
- * Define an app job that runs inside this service and is triggered by Threadify rules.
- * Define jobs at module level and pass them in `Threadify.connect(..., { jobs: [...] })`.
- *
- * @param {string} name
- * @param {Object} options
- */
-export function job(name, options) {
+/** Register at startup. Only an Engine dispatch invokes the callback. */
+export function step(name, fn, options) {
   if (typeof name !== 'string' || !name.trim()) {
-    throw new TypeError('job() needs a non-empty name');
+    throw new TypeError('step() needs a non-empty name');
+  }
+  if (typeof fn !== 'function' || options?.triggerOnly !== true) {
+    throw new TypeError('Expected step(name, fn, { triggerOnly: true })');
   }
   const trimmed = name.trim();
   if (definedJobNames.has(trimmed)) {
-    throw new Error(`Duplicate job name "${trimmed}" in this process`);
-  }
-  if (!options || typeof options !== 'object' || Array.isArray(options)) {
-    throw new TypeError(`Job "${trimmed}" needs an options object`);
-  }
-  if (typeof options.run !== 'function') {
-    throw new TypeError(`Job "${trimmed}" needs a run(ctx) function`);
+    throw new Error(`Duplicate step name "${trimmed}" in this process`);
   }
 
   if (hasConnectedOnce) {
     console.warn(
-      `[Threadify] Job "${trimmed}" was defined after Threadify.connect(); it won't survive a restart. Define it at module level and pass it in connect(..., { jobs: [...] }).`
+      `[Threadify] Step "${trimmed}" was defined after Threadify.connect(); it won't survive a restart. Define it at module level and pass it in connect(..., { steps: [...] }).`
     );
   }
 
@@ -171,12 +163,12 @@ export function job(name, options) {
   let retryBackoffMs = 0;
   if (options.retries !== undefined && options.retries !== null) {
     if (typeof options.retries !== 'object' || Array.isArray(options.retries)) {
-      throw new TypeError(`Job "${trimmed}" retries must be an object { attempts?, backoff? }`);
+      throw new TypeError(`Step "${trimmed}" retries must be an object { attempts?, backoff? }`);
     }
     if (options.retries.attempts !== undefined) {
       const att = Number(options.retries.attempts);
       if (!Number.isFinite(att) || att < 1 || Math.floor(att) !== att) {
-        throw new TypeError(`Job "${trimmed}" retries.attempts must be a positive integer`);
+        throw new TypeError(`Step "${trimmed}" retries.attempts must be a positive integer`);
       }
       retryAttempts = att;
     }
@@ -187,7 +179,7 @@ export function job(name, options) {
 
   let inputSchema;
   if (options.inputSchema !== undefined && options.inputSchema !== null) {
-    const norm = normalizeJson(options.inputSchema, `Job "${trimmed}" inputSchema`);
+    const norm = normalizeJson(options.inputSchema, `Step "${trimmed}" inputSchema`);
     inputSchema = norm.value;
   }
 
@@ -200,7 +192,8 @@ export function job(name, options) {
     timeoutMs,
     retryAttempts,
     retryBackoffMs,
-    run: options.run,
+    triggerOnly: true,
+    run: fn,
   };
   Object.defineProperty(def, JOB_MARK, { value: true });
   return Object.freeze(def);
@@ -233,19 +226,19 @@ export class AppJobRunner {
    */
   async register(jobs, concurrency = 10) {
     if (!Array.isArray(jobs)) {
-      throw new TypeError('jobs must be an array of job(...) definitions');
+      throw new TypeError('steps must be an array of step(...) definitions');
     }
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 100) {
-      throw new TypeError('jobConcurrency must be an integer between 1 and 100');
+      throw new TypeError('stepConcurrency must be an integer between 1 and 100');
     }
     const localMap = new Map();
     const specs = [];
     for (const def of jobs) {
       if (!isAppJob(def)) {
-        throw new TypeError('Every entry in options.jobs must be created with job(name, options)');
+        throw new TypeError('Every entry in steps must be created with step(name, fn, { triggerOnly: true })');
       }
       if (localMap.has(def.name)) {
-        throw new Error(`Duplicate job name "${def.name}" passed to connect()`);
+        throw new Error(`Duplicate step name "${def.name}" passed to connect()`);
       }
       localMap.set(def.name, def);
       specs.push({
@@ -292,7 +285,7 @@ export class AppJobRunner {
 
     const def = this.jobs.get(jobName);
     if (!def) {
-      this._sendFail(runId, leaseToken, `Worker does not have job "${jobName}" registered`, true);
+      this._sendFail(runId, leaseToken, `Worker does not have step "${jobName}" registered`, true);
       return;
     }
 
@@ -345,7 +338,7 @@ export class AppJobRunner {
 
   async _executeRun(def, msg, entry) {
     const { runId, leaseToken } = entry;
-    let stepSeq = 0;
+    let stepSeq = -1; // Slot 0 is the registered step. Child checkpoints start at 1.
 
     const ctx = Object.freeze({
       runId,
@@ -372,6 +365,9 @@ export class AppJobRunner {
           throw new Error('Job lease lost');
         }
         const trimmedName = name.trim();
+        if (stepSeq >= 0 && trimmedName === def.name) {
+          throw new NonRetryableError('A checkpoint cannot repeat its parent step name');
+        }
         const seq = ++stepSeq;
 
         const loaded = await request(this.connection, {
@@ -457,7 +453,16 @@ export class AppJobRunner {
     });
 
     try {
-      const output = await def.run(ctx);
+      // Reuse the named checkpoint if dispatch repeats after the result was saved.
+      const event = { status: 'success', context: {} };
+      const output = await ctx.step(def.name, () => invoke(
+        scope => def.run(Object.freeze({ ...ctx, ...scope })),
+        event, {}, () => {
+          const message = event.threadify_metadata?.message;
+          if (event.status === 'failed') throw new NonRetryableError(message || 'Step failed');
+          if (event.status === 'error') throw new Error(message || 'Operation errored');
+        }
+      ), { context: () => ({ ...event.context, ...event.threadify_metadata }) });
       if (entry.leaseLost) return;
       const norm = normalizeJson(output, 'job result');
       const completeMsg = {

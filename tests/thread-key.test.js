@@ -35,7 +35,11 @@ for (const [format, ConnectionClass] of [['ESM', Connection], ['CommonJS', requi
     assert.equal(resumed.rulebookVersion, 3);
     assert.equal(resumed.rulebookId, 'rulebook-uuid');
     assert.deepEqual(resumed.refs, { customerId: 'customer' });
-    assert.equal(typeof resumed.step('tool').success, 'function');
+    await assert.rejects(resumed.step('tool'), TypeError);
+    await assert.rejects(resumed.step('tool', 'service-name'), TypeError);
+    await assert.rejects(resumed.step('tool', () => {}, { success: 'removed' }), TypeError);
+    assert.equal(requests.length, 2);
+    assert.equal(await resumed.step('tool', () => 123), 123);
     assert.equal(requests[0].action, 'thread');
     assert.equal(requests[0].rulebookName, 'agent:3');
     assert.equal(requests[0].role, 'processor');

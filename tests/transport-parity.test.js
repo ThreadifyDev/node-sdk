@@ -8,7 +8,7 @@ import { Server, ServerCredentials, Metadata } from '@grpc/grpc-js';
 import { Threadify } from '../src/index.js';
 import { ThreadifyBrowser } from '../src/browser.js';
 import { request } from '../src/Wait.js';
-import { AppJobRunner, job, NonRetryableError } from '../src/Jobs.js';
+import { AppJobRunner, step, NonRetryableError } from '../src/Jobs.js';
 import { ThreadifyService, OperationResponse } from '../src/generated/threadify/v1/sdk.js';
 
 const actions = {
@@ -152,9 +152,14 @@ for (const transport of ['websocket', 'grpc']) {
     const thread = await connection.thread('order:42', { label: 'Order', rulebook: 'orders', role: 'buyer', refs: { customer: '42' }, tags: ['first'] });
     assert.equal(await connection.thread('order:42'), thread);
     assert.equal(thread.rulebookVersion, 3);
-    const step = thread.step('paid').idempotencyKey('payment-1').addContext({ amount: 0, accepted: false, note: 'é漢字' })
-      .subStep('provider', { nested: { ids: [1, 'two', null], value: false } }, 'failed');
-    const recorded = await step.success({ message: 'ok', nested: { received: true }, zero: 0 }, { waitFor: true });
+    const { result: recorded } = await thread.step('paid', ctx => {
+      ctx.idempotencyKey('payment-1');
+      ctx.addContext({ amount: 0, accepted: false, note: 'é漢字' });
+      ctx.subStep('provider', { nested: { ids: [1, 'two', null], value: false } }, 'failed');
+      ctx.success({ message: 'ok', nested: { received: true }, zero: 0 });
+      ctx.waitFor();
+      return ctx;
+    });
     assert.equal(recorded.stepId, 'step:payment-1');
     assert.equal(recorded.validation.decision, 'passed');
     const event = fixture.calls.find(message => message.action === 'recordThreadEvent');
@@ -163,12 +168,23 @@ for (const transport of ['websocket', 'grpc']) {
     assert.deepEqual(event.subSteps[0].payload, { nested: { ids: [1, 'two', null], value: false } });
     assert.equal(event.subSteps[0].status, 'failed');
     for (const status of ['success', 'failed', 'error']) {
-      const result = await thread.step(status).idempotencyKey(status)[status]('message');
+      const { result } = await thread.step(status, ctx => {
+        ctx.idempotencyKey(status);
+        ctx[status]('message');
+        return ctx;
+      });
       assert.equal(result.status, status);
       assert.equal(result.stepId, `step:${status}`);
     }
-    const result = await connection.record('keyed', 'first', { idempotencyKey: 'keyed-id', context: { value: 1 }, status: 'failed',
-      thread: { label: 'Keyed', rulebook: 'flow', role: 'owner', refs: { order: '1' }, tags: ['keyed'] } });
+    const { result } = await connection.step('keyed', 'first', async ctx => {
+      ctx.idempotencyKey('keyed-id');
+      ctx.addContext({ value: 1 });
+      ctx.thread({ label: 'Keyed', rulebook: 'flow', role: 'owner', refs: { order: '1' }, tags: ['keyed'] });
+      await ctx.step('check', child => child.failed('Declined'));
+      ctx.failed();
+      return ctx;
+    });
+    assert.equal(fixture.calls.at(-1).subSteps[0].payload.message, 'Declined');
     assert.equal(result.threadId, 'id:keyed');
     assert.deepEqual(fixture.calls.at(-1).thread, { label: 'Keyed', rulebookName: 'flow', role: 'owner', refs: { order: '1' }, tags: ['keyed'] });
     await request(connection, { action: 'heartbeat' });
@@ -215,8 +231,11 @@ for (const transport of ['websocket', 'grpc']) {
     assert.deepEqual(refs.map(value => value.marker), ['slow', 'fast']);
     const invites = await Promise.all([a.inviteParty({ role: 'slow' }), b.inviteParty({ role: 'fast' })]);
     assert.deepEqual(invites.map(value => value.token), ['slow', 'fast']);
-    const steps = await Promise.all([a.step('same').idempotencyKey('slow').success(), b.step('same').idempotencyKey('fast').success()]);
-    assert.deepEqual(steps.map(value => value.stepId), ['slow', 'fast']);
+    const steps = await Promise.all([
+      a.step('same', ctx => { ctx.idempotencyKey('slow'); return ctx; }),
+      b.step('same', ctx => { ctx.idempotencyKey('fast'); return ctx; }),
+    ]);
+    assert.deepEqual(steps.map(ctx => ctx.result.stepId), ['slow', 'fast']);
     const endings = await Promise.all([a.complete(), b.cancel()]);
     assert.deepEqual(endings.map(value => [value.threadId, value.status, value.message]), [['a', 'completed', 'a'], ['b', 'cancelled', 'b']]);
     assert.equal(connection._pendingResponseHandlers.length, 0);
@@ -249,11 +268,15 @@ for (const transport of ['websocket', 'grpc']) {
       await assert.rejects(thread.waitFor(decision), { code });
     }
     await assert.rejects(connection.join('other-team'), { code: 'invite_required' });
-    assert.equal((await thread.step('dup').idempotencyKey('duplicate').success()).duplicate, true);
-    await assert.rejects(thread.step('dup').idempotencyKey('duplicate').success('', { waitFor: true }), { isDuplicate: true });
-    const pending = connection.thread('slow').then(thread => thread.step('after-create').idempotencyKey('drained').success());
+    const dup = await thread.step('dup', ctx => { ctx.idempotencyKey('duplicate'); return ctx; });
+    assert.equal(dup.result.duplicate, true);
+    await assert.rejects(thread.step('dup', ctx => { ctx.idempotencyKey('duplicate'); ctx.waitFor(); }), { isDuplicate: true });
+    const pending = connection.thread('slow').then(thread => thread.step('after-create', ctx => {
+      ctx.idempotencyKey('drained');
+      return ctx;
+    }));
     await connection.close();
-    assert.equal((await pending).stepId, 'step:drained');
+    assert.equal((await pending).result.stepId, 'step:drained');
     assert.deepEqual(fixture.calls.slice(-3).map(message => message.action), ['startThread', 'recordThreadEvent', 'closeConnection']);
   });
 
@@ -302,17 +325,16 @@ for (const transport of ['websocket', 'grpc']) {
     const connection = await connect(t, fixture, transport, 'job-worker');
     const runner = connection._jobRunner;
     let reran = false;
-    const definition = job(`parity-${transport}`, { timeout: '1m', retries: { attempts: 2, backoff: '1s' }, inputSchema: { type: 'object' },
-      async run(ctx) {
-        const cached = await ctx.step('cached', () => { reran = true; });
-        assert.deepEqual(cached, { cached: 7 });
-        await delay(20);
-        await ctx.step('saved', () => [0, false, null], { context: () => ({ count: 0, valid: false }), refs: () => ({ order: 42 }), privateKeys: ['secret'] });
-        return null;
-      } });
-    const failDefinition = job(`parity-fail-${transport}`, { async run() { throw new NonRetryableError('bad input'); } });
+    const definition = step(`parity-${transport}`, async ctx => {
+      const cached = await ctx.step('cached', () => { reran = true; });
+      assert.deepEqual(cached, { cached: 7 });
+      await delay(20);
+      await ctx.step('saved', () => [0, false, null], { context: () => ({ count: 0, valid: false }), refs: () => ({ order: 42 }), privateKeys: ['secret'] });
+      return null;
+    }, { triggerOnly: true, timeout: '1m', retries: { attempts: 2, backoff: '1s' }, inputSchema: { type: 'object' } });
+    const failDefinition = step(`parity-fail-${transport}`, async () => { throw new NonRetryableError('bad input'); }, { triggerOnly: true });
     let releaseRun;
-    const holdingDefinition = job(`parity-hold-${transport}`, { async run() { await new Promise(resolve => { releaseRun = resolve; }); return 'late'; } });
+    const holdingDefinition = step(`parity-hold-${transport}`, async () => { await new Promise(resolve => { releaseRun = resolve; }); return 'late'; }, { triggerOnly: true });
     await runner.register([definition, failDefinition, holdingDefinition], 2);
     fixture.push({ action: 'job_run', job: definition.name, runId: 'run-ok', leaseToken: 'lease-ok', input: { test: true }, heartbeatIntervalMs: 5, thread: { steps: [] } });
     await fixture.waitFor('job_complete', message => message.runId === 'run-ok');
@@ -350,12 +372,19 @@ for (const transport of ['websocket', 'grpcweb']) {
     }) });
     t.after(() => connection.ws.close());
     const thread = await connection.thread('allowed');
-    await thread.step('clicked').idempotencyKey('web').subStep('ui', { checked: false }).success();
+    await thread.step('clicked', ctx => {
+      ctx.idempotencyKey('web');
+      ctx.subStep('ui', { checked: false });
+    });
     const permission = await thread.can('submit', { invocationId: 'browser-invocation' });
     await permission.cancel();
     assert.equal((await thread.waitFor('saved', { stepId: 'exact' })).stepId, 'exact');
     await thread.addRefs({ form: 'signup' });
-    await assert.rejects(connection.record('allowed', 'direct'), /not available in browser sessions/);
+    const before = fixture.calls.length;
+    await connection.step('allowed', 'direct', ctx => ctx.thread({ label: 'Browser session' }));
+    assert.equal(fixture.calls.length, before + 1);
+    assert.equal(fixture.calls.at(-1).threadKey, 'allowed');
+    assert.equal(fixture.calls.at(-1).thread.label, 'Browser session');
     await assert.rejects(connection.getThread('archived'), /GraphQL URL not configured/);
     const renewed = await fixture.waitFor('renewBrowserToken');
     assert.equal(renewed.browserToken, 'tfb_grant_2');

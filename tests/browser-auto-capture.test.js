@@ -33,7 +33,10 @@ class Element {
 }
 
 function recordingThread(calls, label = 'root') {
-  return { step: name => ({ addContext: context => ({ success: async () => { calls.push({ thread: label, name, context }); return { stepId: name }; } }) }) };
+  return { step: async (name, fn) => fn({
+    addContext(context) { calls.push({ thread: label, name, context }); },
+    result: { stepId: name },
+  }) };
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -56,6 +59,7 @@ test('auto capture records only elements marked with data-threadify-step', async
 
   assert.deepEqual(calls, [{ thread: 'root', name: 'order_placed', context: { order_id: '42' } }]);
   assert.equal(recorded.length, 1);
+  assert.equal(recorded[0].result.stepId, 'order_placed');
   assert.equal(recorded[0].step, 'order_placed');
   assert.equal(recorded[0].eventType, 'click');
 

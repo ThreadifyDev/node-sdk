@@ -14,7 +14,7 @@ try {
   assert.equal(resumed.rulebookVersion, 1);
   assert.equal(resumed.refs.customerId, 'customer-1');
   await assert.rejects(b.thread(session, { rulebook: 'wrong-rulebook' }), /rulebook conflicts/);
-  await resumed.step('received').idempotencyKey('first-turn').success();
+  await resumed.step('received', ctx => ctx.idempotencyKey('first-turn'));
   const freeKey = randomUUID();
   const concurrent = await Promise.all(Array.from({ length: 8 }, (_, i) => (i % 2 ? a : b).thread(freeKey, { label: 'Agent session' })));
   assert.equal(new Set(concurrent.map(t => t.threadId)).size, 1);
@@ -22,6 +22,6 @@ try {
   assert.equal((await b.thread(freeKey)).threadId, free.threadId);
   await free.complete('Session finished');
   await assert.rejects(b.thread(freeKey), /completed thread/);
-  await assert.rejects(free.step('late').success(), /completed thread/);
+  await assert.rejects(free.step('late', () => {}), /completed thread/);
   console.log(JSON.stringify({ threadId: free.threadId, threadKey: freeKey, rulebookThreadId: first.threadId }));
 } finally { a.ws.close(); b.ws.close(); }

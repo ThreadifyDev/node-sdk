@@ -51,7 +51,16 @@ const counts = {};
 const send = connection.ws.send.bind(connection.ws);
 connection.ws.send = (data,...args) => {const q=JSON.parse(data);counts[q.action]=(counts[q.action]||0)+1;return send(data,...args);};
 const makeThread = () => connection.thread(randomUUID(), {label:'Performance test',rulebook:rulebook+':1'});
-const report = (t,name,status='success',sync=true,amount=1) => t.step(name).idempotencyKey(randomUUID()).addContext({amount,payload:'x'.repeat(256)})[status]('',sync?{waitFor:true}:{});
+const report = async (t,name,status='success',sync=true,amount=1) => {
+  const ctx = await t.step(name, ctx => {
+    ctx.idempotencyKey(randomUUID());
+    ctx.addContext({amount,payload:'x'.repeat(256)});
+    ctx[status]();
+    if (sync) ctx.waitFor();
+    return ctx;
+  });
+  return ctx.result;
+};
 const measured = async (values,fn) => {const start=performance.now();const v=await fn();values.push(performance.now()-start);return v;};
 const passed = v => assert.equal(v.validation.decision,'passed');
 try {
@@ -68,7 +77,7 @@ try {
         for(let i=0;i<perWorker;i++) {
           const data=record?rawMs:{approvalValidation:[],readyPermission:[],successValidation:[],failedValidation:[]};
           passed(await measured(data.approvalValidation,()=>report(t,'approval')));
-          assert.equal((await measured(data.readyPermission,()=>t.waitFor('charge'))).decision,'allowed');
+          assert.equal((await measured(data.readyPermission,()=>t.can('charge'))).decision,'allowed');
           const status=i%2?'failed':'success';
           passed(await measured(data[status==='success'?'successValidation':'failedValidation'],()=>report(t,'charge',status)));
         }
@@ -87,7 +96,7 @@ try {
       const t=await makeThread();
       for(let i=0;i<32;i++) {
         const r=await measured(rawMs.asyncAcknowledgement,()=>report(t,'approval','success',false));
-        assert.equal((await t.waitForValidation('approval',r.stepId)).decision,'passed');
+        assert.equal((await t.waitFor('approval',{stepId:r.stepId})).decision,'passed');
       }
     }
     publish({name:'async-baseline',concurrency:1,rawMs});
@@ -99,7 +108,7 @@ try {
     for(let wave=0;wave<128/concurrency;wave++) {
       const threads=[];for(let j=0;j<concurrency;j++) threads.push(await makeThread());
       await Promise.all(threads.map(async t=>{
-        const pending=t.waitFor('charge');
+        const pending=t.can('charge');
         await new Promise(resolve=>setTimeout(resolve,50));
         const start=performance.now();
         const permission=pending.then(grant=>{rawMs.prerequisiteToPermission.push(performance.now()-start);return grant;});
@@ -113,10 +122,10 @@ try {
   {
     const threads=[];for(let j=0;j<32;j++) threads.push(await makeThread());
     const rawMs={timeoutRoundTrip:[]};
-    for(let i=0;i<8;i++) await Promise.all(threads.map(t=>measured(rawMs.timeoutRoundTrip,()=>assert.rejects(t.waitFor('charge',{timeout:100}),{code:'THREADIFY_WAIT_TIMEOUT'}))));
+    for(let i=0;i<8;i++) await Promise.all(threads.map(t=>measured(rawMs.timeoutRoundTrip,()=>assert.rejects(t.can('charge',{timeout:100}),{code:'THREADIFY_WAIT_TIMEOUT'}))));
     // Afterwards the same connection must still permit real work.
     passed(await report(threads[0],'approval'));
-    const grant=await threads[0].waitFor('charge');await grant.cancel();
+    const grant=await threads[0].can('charge');await grant.cancel();
     publish({name:'missing-prerequisite-timeout',concurrency:32,timeoutBudgetMs:100,expectedTimeouts:256,rawMs});
   }
   results.completed=true;

@@ -1,6 +1,6 @@
 export { Connection, ThreadInstance, Notification } from './index.js';
-export type { MarkSpanOptions, MarkableSpan } from './index.js';
-import type { Connection, ThreadInstance, StepContext } from './index.js';
+export type { StepScope, KeyedStepScope, SubStepScope, StepResult, StepContext } from './index.js';
+import type { Connection, ThreadInstance, StepContext, StepResult } from './index.js';
 
 export interface BrowserGrant {
   token: string;
@@ -29,7 +29,7 @@ export interface BrowserAutoCaptureOptions {
   root?: Document | Element;
   events?: Array<'click' | 'submit' | 'change'>;
   onError?: (error: Error) => void;
-  onRecorded?: (action: { step: string; context: StepContext; eventType: string; path: string; result: unknown }) => void;
+  onRecorded?: (action: { step: string; context: StepContext; eventType: string; path: string; result?: StepResult }) => void;
 }
 
 export class BrowserAutoCapture {

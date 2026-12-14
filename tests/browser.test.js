@@ -47,7 +47,15 @@ test('browser entry uses a scoped grant and native WebSocket', async () => {
     assert.deepEqual(socket.sent[0], { action: 'connect', browserToken: 'tfb_test', serviceName: null });
     assert.equal(connection.isConnected, true);
     const thread = await connection.thread('order:1');
-    await thread.step('order_placed').addContext({ orderId: '1' }).success();
+    await thread.step('order_placed', ctx => ctx.addContext({ orderId: '1' }));
+    const before = socket.sent.length;
+    await connection.step('order:1', 'checkout', async ctx => {
+      await ctx.step('validation', () => true);
+      assert.equal(socket.sent.length, before);
+    });
+    assert.equal(socket.sent.length, before + 1);
+    assert.equal(socket.sent.at(-1).threadKey, 'order:1');
+    assert.equal(socket.sent.at(-1).subSteps[0].name, 'validation');
     assert.equal(socket.sent.find(message => message.action === 'thread').threadKey, 'order:1');
     assert.equal(socket.sent.find(message => message.action === 'recordThreadEvent').threadId, 'thread-1');
     await assert.rejects(connection.getThread('id'), /GraphQL URL not configured/);

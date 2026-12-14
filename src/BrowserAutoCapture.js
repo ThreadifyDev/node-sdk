@@ -41,7 +41,7 @@ function contextFrom(element, boundary, type) {
 
 /**
  * Records steps for elements marked with data-threadify-step, the declarative
- * form of thread.step(name).success(). Everything else on the page is ignored.
+ * form of a step callback. Everything else on the page is ignored.
  */
 export class BrowserAutoCapture {
   constructor({ thread, root = globalThis.document, events = DEFAULT_EVENTS, onError, onRecorded } = {}) {
@@ -84,8 +84,8 @@ export class BrowserAutoCapture {
     const path = globalThis.location?.pathname || '';
     const activeThread = scope?.thread || this.thread;
     Promise.resolve()
-      .then(() => activeThread.step(step).addContext(context).success())
-      .then(result => this.onRecorded?.({ step, context, eventType: event.type, path, result }))
+      .then(() => activeThread.step(step, ctx => { ctx.addContext(context); return ctx; }))
+      .then(ctx => this.onRecorded?.({ step, context, eventType: event.type, path, result: ctx.result }))
       .catch(error => this.onError?.(error));
   }
 

@@ -64,7 +64,11 @@ for (const [format, SDK] of [['ESM', Threadify], ['CommonJS', require('../dist/i
     assert.equal(engine.streams.length, 1, 'Watch is active before connect resolves');
     const thread = await conn.thread('order:42', { refs: { customer: 'alice' } });
     const grant = await thread.can('charge', { context: { amount: 12, nested: { valid: true } } });
-    const step = await thread.step('charge').addContext({ amount: 12 }).success('', { waitFor: true });
+    const { result: step } = await thread.step('charge', ctx => {
+      ctx.addContext({ amount: 12 });
+      ctx.waitFor();
+      return ctx;
+    });
     assert.equal(step.validation.decision, 'passed');
     assert.equal((await thread.waitFor('settled', { stepId: 'exact-event' })).stepId, 'exact-event');
     assert.equal((await grant.cancel()).decision, 'cancelled');
@@ -212,7 +216,7 @@ test('browser gRPC-Web uses typed unary operations, grant renewal and fetch with
   const conn = await ThreadifyBrowser.connect(engine.url, { transport: 'grpc', getAccessToken: grant });
   t.after(() => conn.ws.close());
   const thread = await conn.thread('order:web');
-  await thread.step('clicked').addContext({ target: 'button' }).success();
+  await thread.step('clicked', ctx => ctx.addContext({ target: 'button' }));
   await request(conn, { action: 'renewBrowserToken', browserToken: 'tfb_renewed_grant' });
   await conn.close();
   assert.equal(engine.calls[0].message.browserToken, 'tfb_test_grant');

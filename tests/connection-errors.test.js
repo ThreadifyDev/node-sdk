@@ -18,7 +18,8 @@ for (const operation of ['start', 'step', 'complete']) {
     const connection = new Connection(ws, 'test-api-key', 'sdk-test');
     connection.isConnected = true;
     const thread = new ThreadInstance(connection, 'thread-id', null, null, null, {});
-    const pending = operation === 'start' ? connection.start('test') : operation === 'step' ? thread.step('test').success() : thread.complete();
+    const pending = operation === 'start' ? connection.start('test') : operation === 'step' ? thread.step('test', () => {}) : thread.complete();
+    await Promise.resolve(); // Let a synchronous callback reach the report.
     ws.readyState = 3;
     ws.emit('close', 1006, Buffer.alloc(0));
     const result = await observed(pending);
@@ -37,6 +38,7 @@ for (const [reason, closeCode, code, status] of [
     const ws = new EventEmitter(); ws.readyState = 1; ws.send = () => {};
     const connection = new Connection(ws, 'test-key'); connection.isConnected = true;
     const pending = connection.start('test');
+    await Promise.resolve(); // Let a synchronous callback reach the report.
     ws.readyState = 3; ws.emit('close', closeCode, Buffer.from(reason));
     const error = await observed(pending);
     assert.equal(error.code, code); assert.equal(error.status, status); assert.equal(error.closeCode, closeCode);

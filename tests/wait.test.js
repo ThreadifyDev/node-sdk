@@ -18,7 +18,7 @@ test('can waits for eligibility and attaches its invocation to the next report',
   else if(q.action==='recordThreadEvent'){assert.ok(q.invocationId);assert.equal(q.idempotencyKey,q.invocationId);assert.equal(q.waitFor,true);send({stepId:'event-1',validation:{decision:'passed',stepId:'event-1'}});}
   else send({decision:'passed',stepId:q.stepId});
  });
- await thread.can('charge');const result=await thread.step('charge').success('',{waitFor:true});
+ await thread.can('charge');const {result}=await thread.step('charge',ctx=>{ctx.waitFor();return ctx;});
  assert.equal(result.stepId,'event-1');assert.equal(result.validation.decision,'passed');assert.equal(requests,1);
 });
 test('same-name concurrent reports resolve only their own event validation',async t=>{
@@ -26,13 +26,13 @@ test('same-name concurrent reports resolve only their own event validation',asyn
   if(q.action==='recordThreadEvent'){const id=`event-${++n}`;reply({...q,requestId:'unrelated'},{stepId:'wrong',validation:{decision:'passed',stepId:'wrong'}});setTimeout(()=>send({stepId:id,validation:{decision:id==='event-1'?'violated':'passed',stepId:id}}),n===1?15:0);}
   else{reply({...q,requestId:'unrelated'},{decision:'passed',stepId:'wrong'});send({decision:q.stepId==='event-1'?'violated':'passed',stepId:q.stepId});}
  });
- const results=await Promise.allSettled([thread.step('same').success('',{waitFor:true}),thread.step('same').failed('',{waitFor:true})]);
+ const results=await Promise.allSettled([thread.step('same',ctx=>ctx.waitFor()),thread.step('same',ctx=>{ctx.failed();ctx.waitFor();return ctx;})]);
  assert.equal(results[0].status,'rejected');assert.equal(results[0].reason.code,'THREADIFY_VALIDATION_VIOLATED');assert.equal(results[0].reason.stepId,'event-1');
- assert.equal(results[1].value.validation.stepId,'event-2');assert.equal(results[1].value.status,'failed');
+ assert.equal(results[1].value.result.validation.stepId,'event-2');assert.equal(results[1].value.result.status,'failed');
 });
 test('default reporting remains asynchronous',async t=>{
  const {thread}=fixture(t,(q,send)=>{assert.equal(q.action,'recordThreadEvent');send({stepId:'event'});});
- assert.equal((await thread.step('event').success()).validation,undefined);
+ assert.equal((await thread.step('event',ctx=>ctx)).result.validation,undefined);
 });
 for(const decision of ['denied','unavailable','unvalidated']) test(`permission never resolves for ${decision}`,async t=>{
  const {thread}=fixture(t,(_q,send)=>send({decision}));await assert.rejects(thread.can('charge'),{code:'THREADIFY_PERMISSION_DENIED'});
@@ -50,13 +50,13 @@ test('explicit cancellation closes an unreported grant',async t=>{
  const {thread}=fixture(t,(q,send)=>send({decision:q.cancel?'cancelled':'allowed',invocationId:q.invocationId}));const grant=await thread.can('charge');assert.equal((await grant.cancel()).decision,'cancelled');assert.equal(thread.invocationGrants.size,0);
 });
 test('sync reporting never treats duplicate as a validated event',async t=>{
- const {thread}=fixture(t,(_q,send)=>send({status:'error',isDuplicate:true,message:'duplicate'}));await assert.rejects(thread.step('charge').success('',{waitFor:true}),{isDuplicate:true});
+ const {thread}=fixture(t,(_q,send)=>send({status:'error',isDuplicate:true,message:'duplicate'}));await assert.rejects(thread.step('charge',ctx=>ctx.waitFor()),{isDuplicate:true});
 });
 
 
 test('validation timeout retains the acknowledged event ID and cleans listeners',async t=>{
  const {thread,connection}=fixture(t,(q,send)=>{assert.equal(q.action,'recordThreadEvent');send({stepId:'recorded-event',validation:{decision:'timed_out',stepId:'recorded-event'}});});
- await assert.rejects(thread.step('charge').success('',{waitFor:true,timeout:30}),e=>e.code==='THREADIFY_WAIT_TIMEOUT'&&e.stepId==='recorded-event');
+ await assert.rejects(thread.step('charge',ctx=>ctx.waitFor({timeout:30})),e=>e.code==='THREADIFY_WAIT_TIMEOUT'&&e.stepId==='recorded-event');
  assert.equal(connection._pendingResponseHandlers.length,0);
 });
 
@@ -69,7 +69,7 @@ test('pending snapshot from an older Engine is not treated as synchronous suppor
 test('sync report never issues a follow-up validation request',async t=>{
  let requests=0;
  const {thread}=fixture(t,(q,send)=>{requests++;assert.equal(q.action,'recordThreadEvent');assert.equal(q.waitFor,true);setTimeout(()=>send({stepId:'reported',validation:{decision:'passed',stepId:'reported'}}),30);});
- assert.equal((await thread.step('charge').success('',{waitFor:true})).validation.decision,'passed');assert.equal(requests,1);
+ assert.equal((await thread.step('charge',ctx=>{ctx.waitFor();return ctx;})).result.validation.decision,'passed');assert.equal(requests,1);
 });
 test('abort cancels the pending server request on the same connection',async t=>{
  const sent=[];
@@ -102,7 +102,7 @@ test('timed-out report retains its idempotency key and rejects a late acknowledg
   sent.push(q);
   if(q.action==='recordThreadEvent') setTimeout(()=>reply({stepId:'late-event',validation:{decision:'passed',stepId:'late-event'}}),100);
  });
- await assert.rejects(thread.step('charge').idempotencyKey('recover-same-report').success('',{waitFor:true,timeout:20}),e=>e.code==='THREADIFY_WAIT_TIMEOUT'&&e.idempotencyKey==='recover-same-report');
+ await assert.rejects(thread.step('charge',ctx=>{ctx.idempotencyKey('recover-same-report');ctx.waitFor({timeout:20});}),e=>e.code==='THREADIFY_WAIT_TIMEOUT'&&e.idempotencyKey==='recover-same-report');
  await new Promise(resolve=>setTimeout(resolve,120));
  assert.equal(sent.filter(q=>q.action==='recordThreadEvent').length,1);
  assert.equal(connection._pendingResponseHandlers.length,0);
