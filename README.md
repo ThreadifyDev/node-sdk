@@ -101,7 +101,7 @@ const conn = await Threadify.connect(engineUrl, apiKey, "orders", {
 });
 ```
 
-A thrown error allows a retry. Use `ctx.failed` for a permanent rejection. Inside the callback, `await ctx.step(name, fn)` saves an additional checkpoint. See the [matching rulebook](https://docs.threadify.dev/core-concepts/jobs/app-jobs#trigger-it-from-a-rule).
+A thrown error allows a retry. Use `ctx.failed` for a permanent rejection. Inside the callback, `await ctx.step(name, fn)` saves an additional checkpoint. See the [matching rulebook](https://docs.threadify.dev/core-concepts/jobs/triggered-steps#trigger-it-from-a-rule).
 
 ## Opt in to gRPC
 
