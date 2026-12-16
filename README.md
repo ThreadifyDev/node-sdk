@@ -105,8 +105,8 @@ A thrown error allows a retry. Use `ctx.failed` for a permanent rejection. Insid
 
 ## Transport (gRPC and gRPC-Web)
 
-The Node SDK uses native HTTP/2 gRPC exclusively and the browser entry point uses
-binary gRPC-Web exclusively. There is no WebSocket transport or automatic fallback.
+The Node SDK uses native HTTP/2 gRPC and the browser entry point uses
+binary gRPC-Web.
 
 The same `thread()`, `step()`, `can()`, `waitFor()`, subscriptions and archived
 read APIs apply. Unary calls carry typed protobuf requests; native server events
@@ -175,7 +175,7 @@ allows both `startThread` and `recordThreadEvent` for that key.
 same scoped grant and grant renewal callback. Requests omit cookies, reject
 redirects, require HTTPS outside loopback development, and require the Engine's
 origin allowlist and gRPC-Web CORS configuration. Browser operations are unary,
-including waits; no native browser HTTP/2 or WebSocket is required.
+including waits; no native browser HTTP/2 is required.
 
 ### Mark elements instead of writing JavaScript
 

@@ -40,8 +40,8 @@ browser) and derives its GraphQL path automatically, including any proxy prefix.
 `connection.step(key, name, fn)` creates or resumes the thread in its final
 report. For an existing internal ID, call `connection.step({ threadId }, name, fn)`.
 When you have a handle, use `thread.step(name, fn)`. All three forms require
-a callback and return its value after the report is acknowledged. Sending the
-report requires a compatible Engine. The SDK does not retry or join separately.
+a callback and return its value after the report is acknowledged. The SDK does
+not retry or join separately.
 
 - `ctx.success(message)`, `ctx.failed(message)` and `ctx.error(message)` set a local
   outcome. They also accept a metadata object. The last mark wins on normal
@@ -83,11 +83,11 @@ await resumed.step('tool_call', ctx => {
 
 `thread(threadKey, options?)` atomically creates or resumes a thread within the
 authenticated company and caller's team. Keys are scoped **per team** (the
-`Default` team keeps the legacy unscoped derivation; non-default teams derive
-isolated IDs per team, so two different teams using the same key get separate
-threads). Keys are trimmed, nonblank strings of at most 1024 UTF-8 bytes.
-Concurrent calls within the same team resolve to one internal `threadId`;
-callers do not need to store that ID. Normal write permissions still apply.
+`Default` team uses unscoped ID derivation; non-default teams derive isolated
+IDs per team, so two different teams using the same key get separate threads).
+Keys are trimmed, nonblank strings of at most 1024 UTF-8 bytes. Concurrent calls
+within the same team resolve to one internal `threadId`; callers do not need to
+store that ID. Normal write permissions apply.
 
 Options are `label`, `rulebook`, `refs`, `tags`, `serviceName`, and optional `role`. The stored
 rulebook and its pinned version are loaded on resume. An omitted rulebook uses
@@ -100,9 +100,9 @@ sessions before workers or telemetry report activity; a free-form thread cannot
 acquire a rulebook on resume. Completed, cancelled, closed, or failed threads
 reject further writes and cannot be recreated under the same key.
 
-`start()` remains available for creating unkeyed threads. `join()` still accepts
-an internal ID or invitation. Ordinary business refs are not unique identities.
-For OpenTelemetry spans, use the standalone `threadify-otel` collector binary
+`start()` creates an unkeyed thread, and `join()` accepts an internal ID or
+invitation token. Ordinary business refs are not unique identities. For
+OpenTelemetry spans, use the standalone `threadify-otel` collector binary
 (`threadify otel install`) with `threadify.thread_key`.
 
 ## Core Concepts
@@ -581,7 +581,7 @@ for event filters and retry behavior.
 
 ## OpenTelemetry
 
-OpenTelemetry ingestion is handled by the standalone [`threadify-otel`](https://docs.threadify.dev/opentelemetry) collector binary (`threadify otel install`) rather than an in-SDK exporter. Set `threadify.step_name` and optional `threadify.thread_key` attributes on spans using your standard OpenTelemetry SDK and point your OTLP exporter at `threadify-otel`.
+OpenTelemetry ingestion is handled by the standalone [`threadify-otel`](https://docs.threadify.dev/opentelemetry) collector binary (`threadify otel install`). Set `threadify.step_name` and optional `threadify.thread_key` attributes on spans using your standard OpenTelemetry SDK and point your OTLP exporter at `threadify-otel`.
 
 ---
 
