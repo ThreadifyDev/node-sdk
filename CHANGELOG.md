@@ -2,6 +2,12 @@
 
 All notable changes to the Threadify SDK will be documented in this file.
 
+## [0.8.0] - 2026-12-16
+
+### Changed (breaking)
+
+- Removed the legacy WebSocket transport, `ws` dependency, automatic fallback, and `transport` option; native Node HTTP/2 gRPC (`@threadify/sdk`) and browser binary gRPC-Web (`@threadify/sdk/browser`) are now the sole transports.
+
 ## [0.7.0]
 
 ### Callback steps (breaking)
