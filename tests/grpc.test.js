@@ -7,7 +7,7 @@ import { Server, ServerCredentials, Metadata, status } from '@grpc/grpc-js';
 import { Threadify } from '../src/index.js';
 import { ThreadifyBrowser } from '../src/browser.js';
 import { request } from '../src/Wait.js';
-import { GrpcSocket } from '../src/GrpcSocket.js';
+import { GrpcTransport } from '../src/GrpcTransport.js';
 import { ThreadifyService, OperationResponse } from '../src/generated/threadify/v1/sdk.js';
 
 const require = createRequire(import.meta.url);
@@ -59,8 +59,11 @@ async function nativeEngine(t, { prefix = '', overrides = {} } = {}) {
 for (const [format, SDK] of [['ESM', Threadify], ['CommonJS', require('../dist/index.cjs').Threadify]]) {
   test(`${format}: native gRPC preserves SDK operations, typed payloads and proxy prefixes`, async t => {
     const engine = await nativeEngine(t, { prefix: '/proxy/engine' });
-    const conn = await SDK.create({ engineUrl: engine.url, apiKey: 'service-key', serviceName: 'orders', transport: 'grpc' }).connect();
-    t.after(() => conn.ws.close());
+    const originalWebSocket = globalThis.WebSocket;
+    globalThis.WebSocket = undefined;
+    t.after(() => { globalThis.WebSocket = originalWebSocket; });
+    const conn = await SDK.create({ engineUrl: engine.url, apiKey: 'service-key', serviceName: 'orders' }).connect();
+    t.after(() => conn.rpc.close());
     assert.equal(engine.streams.length, 1, 'Watch is active before connect resolves');
     const thread = await conn.thread('order:42', { refs: { customer: 'alice' } });
     const grant = await thread.can('charge', { context: { amount: 12, nested: { valid: true } } });
@@ -94,8 +97,8 @@ test('native gRPC cancellation aborts the outstanding unary call without closing
   const engine = await nativeEngine(t, { overrides: {
     WaitFor: call => { call.on('cancelled', cancelled); waiting(); }
   } });
-  const conn = await Threadify.connect(engine.url, 'key', null, { transport: 'grpc' });
-  t.after(() => conn.ws.close());
+  const conn = await Threadify.connect(engine.url, 'key');
+  t.after(() => conn.rpc.close());
   const thread = await conn.thread('order:cancel');
   const abort = new AbortController();
   const pending = thread.waitFor('settled', { signal: abort.signal });
@@ -116,9 +119,9 @@ test('native gRPC delivers pushes and keeps notification acknowledgements unary'
     resolveAck(message);
     callback(null, result());
   } } });
-  const conn = await Threadify.connect(engine.url, 'key', null, { transport: 'grpc' });
-  t.after(() => conn.ws.close());
-  const delivery = new Promise(resolve => conn.ws.on('message', raw => {
+  const conn = await Threadify.connect(engine.url, 'key');
+  t.after(() => conn.rpc.close());
+  const delivery = new Promise(resolve => conn.rpc.on('message', raw => {
     const message = JSON.parse(raw);
     if (message.action === 'job_run') resolve(message);
   }));
@@ -134,17 +137,17 @@ test('native gRPC delivers pushes and keeps notification acknowledgements unary'
   await conn.close();
 });
 
-test('native gRPC rejects authentication failures without falling back to WebSocket', async t => {
+test('native gRPC rejects authentication failures directly without fallback', async t => {
   const engine = await nativeEngine(t, { overrides: { Connect: (_call, callback) => callback({ code: status.UNAUTHENTICATED, details: 'Invalid grant' }) } });
-  await assert.rejects(Threadify.connect(engine.url, 'bad', null, { transport: 'grpc' }), /Invalid grant/);
+  await assert.rejects(Threadify.connect(engine.url, 'bad'), /Invalid grant/);
   assert.deepEqual(engine.calls.map(call => call.method), ['Connect']);
 });
 
 test('native gRPC uses the Engine URL default port and never substitutes TLS or plaintext', () => {
   for (const [url, expected] of [['http://localhost', 'localhost:80'], ['https://localhost', 'localhost:443'], ['http://[::1]', '[::1]:80']]) {
-    const socket = new GrpcSocket(url);
-    assert.equal(socket.transport.client.getChannel().getTarget(), 'dns:' + expected);
-    socket.close();
+    const rpc = new GrpcTransport(url);
+    assert.equal(rpc.transport.client.getChannel().getTarget(), 'dns:' + expected);
+    rpc.close();
   }
 });
 
@@ -153,7 +156,7 @@ test('native gRPC Connect rejects a Watch stream that sends headers but no ready
     call.sendMetadata(new Metadata());
     call.write(result({ action: 'not-ready' }));
   } } });
-  await assert.rejects(Threadify.connect(engine.url, 'key', null, { transport: 'grpc' }), /acknowledge the gRPC event stream/);
+  await assert.rejects(Threadify.connect(engine.url, 'key'), /acknowledge the gRPC event stream/);
 });
 
 test('native gRPC forwards an ordinary caller deadline beyond the default request timeout', async t => {
@@ -162,8 +165,8 @@ test('native gRPC forwards an ordinary caller deadline beyond the default reques
     remaining = Number(call.getDeadline()) - Date.now();
     callback(null, result());
   } } });
-  const conn = await Threadify.connect(engine.url, 'key', null, { transport: 'grpc' });
-  t.after(() => conn.ws.close());
+  const conn = await Threadify.connect(engine.url, 'key');
+  t.after(() => conn.rpc.close());
   await request(conn, { action: 'job_complete', runId: 'run', leaseToken: 'lease', result: { success: true } }, { timeout: 30000 });
   assert.ok(remaining > 25000 && remaining <= 30000, `expected caller's 30s deadline, got ${remaining}ms`);
   await conn.close();
@@ -208,13 +211,13 @@ const grant = () => ({ token: 'tfb_test_grant', expires_at: new Date(Date.now() 
 test('browser gRPC-Web uses typed unary operations, grant renewal and fetch without credentials', async t => {
   const engine = await webEngine(t);
   const originalFetch = globalThis.fetch;
-  const originalSocket = globalThis.WebSocket;
+  const originalWebSocket = globalThis.WebSocket;
   const fetches = [];
   globalThis.WebSocket = undefined;
   globalThis.fetch = (url, options) => { fetches.push({ url, options }); return originalFetch(url, options); };
-  t.after(() => { globalThis.fetch = originalFetch; globalThis.WebSocket = originalSocket; });
-  const conn = await ThreadifyBrowser.connect(engine.url, { transport: 'grpc', getAccessToken: grant });
-  t.after(() => conn.ws.close());
+  t.after(() => { globalThis.fetch = originalFetch; globalThis.WebSocket = originalWebSocket; });
+  const conn = await ThreadifyBrowser.connect(engine.url, { getAccessToken: grant });
+  t.after(() => conn.rpc.close());
   const thread = await conn.thread('order:web');
   await thread.step('clicked', ctx => ctx.addContext({ target: 'button' }));
   await request(conn, { action: 'renewBrowserToken', browserToken: 'tfb_renewed_grant' });
@@ -228,13 +231,13 @@ test('browser gRPC-Web uses typed unary operations, grant renewal and fetch with
   assert.ok(fetches.every(call => new Headers(call.options.headers).get('content-type') === 'application/grpc-web+proto'));
 });
 
-test('browser gRPC-Web surfaces trailers-only permission denial and makes no WebSocket fallback', async t => {
+test('browser gRPC-Web surfaces trailers-only permission denial directly without fallback', async t => {
   const engine = await webEngine(t, (_method, _message, _req, res) => {
     res.writeHead(200, { 'content-type': 'application/grpc-web+proto', 'grpc-status': '7', 'grpc-message': 'Browser%20grant%20denied' });
     res.end();
     return true;
   });
-  await assert.rejects(ThreadifyBrowser.connect(engine.url, { transport: 'grpc', getAccessToken: grant }), /Browser grant denied/);
+  await assert.rejects(ThreadifyBrowser.connect(engine.url, { getAccessToken: grant }), /Browser grant denied/);
   assert.deepEqual(engine.calls.map(call => call.method), ['Connect']);
 });
 
@@ -249,8 +252,8 @@ test('browser gRPC-Web caller cancellation aborts fetch and keeps the session us
     waiting();
     return true;
   });
-  const conn = await ThreadifyBrowser.connect(engine.url, { transport: 'grpc', getAccessToken: grant });
-  t.after(() => conn.ws.close());
+  const conn = await ThreadifyBrowser.connect(engine.url, { getAccessToken: grant });
+  t.after(() => conn.rpc.close());
   const thread = await conn.thread('order:cancel');
   const abort = new AbortController();
   const pending = thread.waitFor('settled', { signal: abort.signal });
@@ -263,7 +266,10 @@ test('browser gRPC-Web caller cancellation aborts fetch and keeps the session us
   await conn.close();
 });
 
-test('unknown transports fail before opening a connection', async () => {
-  await assert.rejects(Threadify.connect('http://localhost:1', 'key', null, { transport: 'auto' }), /transport must be/);
-  await assert.rejects(ThreadifyBrowser.connect('http://localhost:1', { transport: 'auto', getAccessToken: grant }), /transport must be/);
+test('removed transport option fails before opening a connection', async () => {
+  for (const transport of ['websocket', 'grpc', 'auto']) {
+    await assert.rejects(Threadify.connect('http://localhost:1', 'key', null, { transport }), /transport/);
+    await assert.rejects(Threadify.create({ engineUrl: 'http://localhost:1', apiKey: 'key', transport }).connect(), /transport/);
+    await assert.rejects(ThreadifyBrowser.connect('http://localhost:1', { transport, getAccessToken: grant }), /transport/);
+  }
 });

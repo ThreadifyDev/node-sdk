@@ -4,12 +4,14 @@ import { EventEmitter } from 'node:events';
 import { Connection, ThreadInstance } from '../src/Thread.js';
 
 function fixture(t, respond) {
- const ws=new EventEmitter(); ws.readyState=1;
- const send=(q,body)=>ws.emit('message',Buffer.from(JSON.stringify({action:q.action,requestId:q.requestId,status:'success',...body})));
- ws.send=raw=>{const q=JSON.parse(raw);setImmediate(()=>respond(q,body=>send(q,body),send));};
- const connection=new Connection(ws,'key','test');connection.isConnected=true;
- t.after(()=>ws.emit('close',1000,Buffer.alloc(0)));
- return {thread:new ThreadInstance(connection,'thread-a','rulebook','processor','owner',{}),connection,ws};
+ const rpc=new EventEmitter(); rpc.readyState=1;
+ const cancelled=[];
+ rpc.cancelRequest=id=>cancelled.push(id);
+ const send=(q,body)=>rpc.emit('message',Buffer.from(JSON.stringify({action:q.action,requestId:q.requestId,status:'success',...body})));
+ rpc.send=raw=>{const q=JSON.parse(raw);setImmediate(()=>respond(q,body=>send(q,body),send));};
+ const connection=new Connection(rpc,'key','test');connection.isConnected=true;
+ t.after(()=>rpc.emit('close'));
+ return {thread:new ThreadInstance(connection,'thread-a','rulebook','processor','owner',{}),connection,rpc,cancelled};
 }
 test('can waits for eligibility and attaches its invocation to the next report',async t=>{
  let requests=0;
@@ -43,8 +45,9 @@ test('timeout removes listeners and retains invocation ID for recovery',async t=
 test('cancellation removes listeners',async t=>{
  const {thread,connection}=fixture(t,()=>{});const controller=new AbortController();const pending=thread.can('charge',{signal:controller.signal});controller.abort();await assert.rejects(pending,{code:'THREADIFY_WAIT_CANCELLED'});assert.equal(connection._pendingResponseHandlers.length,0);
 });
-test('disconnect rejects waits',async t=>{
- const {thread,connection,ws}=fixture(t,()=>{});const pending=thread.can('charge');ws.readyState=3;ws.emit('close',1006,Buffer.alloc(0));await assert.rejects(pending,{code:'THREADIFY_CONNECTION_CLOSED'});assert.equal(connection._pendingResponseHandlers.length,0);
+test('disconnect and transport policy errors reject waits',async t=>{
+ const {thread,connection,rpc}=fixture(t,()=>{});const pending=thread.can('charge');rpc.readyState=3;rpc.emit('close','UNAVAILABLE','RPC session closed');await assert.rejects(pending,{code:'THREADIFY_CONNECTION_CLOSED',status:502});assert.equal(connection._pendingResponseHandlers.length,0);
+ const {thread:policyThread,connection:policyConn,rpc:policyRpc}=fixture(t,()=>{});const pendingPolicy=policyThread.can('charge');policyRpc.emit('error',Object.assign(new Error('accounting unavailable'),{code:'UNAVAILABLE'}));await assert.rejects(pendingPolicy,{code:'THREADIFY_ACCOUNTING_UNAVAILABLE',status:503});assert.equal(policyConn._pendingResponseHandlers.length,0);
 });
 test('explicit cancellation closes an unreported grant',async t=>{
  const {thread}=fixture(t,(q,send)=>send({decision:q.cancel?'cancelled':'allowed',invocationId:q.invocationId}));const grant=await thread.can('charge');assert.equal((await grant.cancel()).decision,'cancelled');assert.equal(thread.invocationGrants.size,0);
@@ -71,18 +74,18 @@ test('sync report never issues a follow-up validation request',async t=>{
  const {thread}=fixture(t,(q,send)=>{requests++;assert.equal(q.action,'recordThreadEvent');assert.equal(q.waitFor,true);setTimeout(()=>send({stepId:'reported',validation:{decision:'passed',stepId:'reported'}}),30);});
  assert.equal((await thread.step('charge',ctx=>{ctx.waitFor();return ctx;})).result.validation.decision,'passed');assert.equal(requests,1);
 });
-test('abort cancels the pending server request on the same connection',async t=>{
+test('abort cancels the pending RPC request via cancelRequest without sending a cancelWait frame',async t=>{
  const sent=[];
- const {thread}=fixture(t,q=>{sent.push(q);});
+ const {thread,cancelled}=fixture(t,q=>{sent.push(q);});
  const controller=new AbortController();const pending=thread.can('charge',{signal:controller.signal});
  controller.abort();await assert.rejects(pending,{code:'THREADIFY_WAIT_CANCELLED'});
  await new Promise(resolve=>setImmediate(resolve));
- assert.equal(sent.length,2);assert.equal(sent[1].action,'cancelWait');assert.equal(sent[1].targetRequestId,sent[0].requestId);
+ assert.equal(sent.length,1);assert.deepEqual(cancelled,[sent[0].requestId]);
 });
 
 test('caller deadline rejects a late permission without transport grace', async t => {
  const sent=[];
- const {thread,connection}=fixture(t,(q,reply)=>{
+ const {thread,connection,cancelled}=fixture(t,(q,reply)=>{
   sent.push(q);
   if(q.action==='can') setTimeout(()=>reply({decision:'allowed',invocationId:q.invocationId}),150);
  });
@@ -92,8 +95,8 @@ test('caller deadline rejects a late permission without transport grace', async 
  await new Promise(resolve=>setTimeout(resolve,170));
  assert.equal(thread.invocationGrants.size,0);
  assert.equal(connection._pendingResponseHandlers.length,0);
- assert.equal(sent[1].action,'cancelWait');
- assert.equal(sent[1].targetRequestId,sent[0].requestId);
+ assert.equal(sent.length,1);
+ assert.deepEqual(cancelled,[sent[0].requestId]);
 });
 
 test('timed-out report retains its idempotency key and rejects a late acknowledgement',async t=>{
@@ -109,7 +112,7 @@ test('timed-out report retains its idempotency key and rejects a late acknowledg
 });
 
 test('a delayed event loop cannot accept permission after the deadline',async t=>{
- const {thread,connection}=fixture(t,(q,reply)=>{
+ const {thread,connection,cancelled}=fixture(t,(q,reply)=>{
   if(q.action!=='can') return;
   // Deliver inside this same callback before the overdue timeout can execute.
   const until=performance.now()+40;
@@ -119,6 +122,7 @@ test('a delayed event loop cannot accept permission after the deadline',async t=
  await assert.rejects(thread.can('charge',{timeout:15}),{code:'THREADIFY_WAIT_TIMEOUT'});
  assert.equal(thread.invocationGrants.size,0);
  assert.equal(connection._pendingResponseHandlers.length,0);
+ assert.equal(cancelled.length,1);
 });
 
 test('can sends the step data for before rules and cancels on the can action',async t=>{

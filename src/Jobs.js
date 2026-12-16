@@ -220,7 +220,7 @@ export class AppJobRunner {
   }
 
   /**
-   * Register jobs with the Engine over the open WebSocket.
+   * Register jobs with the Engine over the open gRPC connection.
    * @param {Array} jobs
    * @param {number} [concurrency=10]
    */

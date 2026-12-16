@@ -7,16 +7,16 @@ const require = createRequire(import.meta.url);
 
 for (const [format, ConnectionClass] of [['ESM', Connection], ['CommonJS', require('../dist/Thread.cjs').Connection]]) {
   function fixture(t, respond) {
-    const ws = new EventEmitter(); ws.readyState = 1;
-    ws.send = raw => {
+    const rpc = new EventEmitter(); rpc.readyState = 1;
+    rpc.send = raw => {
       const request = JSON.parse(raw);
-      setImmediate(() => respond(request, body => ws.emit('message', Buffer.from(JSON.stringify({
+      setImmediate(() => respond(request, body => rpc.emit('message', Buffer.from(JSON.stringify({
         action: request.action, requestId: request.requestId, status: 'success', ...body,
       })))));
     };
-    const connection = new ConnectionClass(ws, 'key', 'agent-service');
+    const connection = new ConnectionClass(rpc, 'key', 'agent-service');
     connection.isConnected = true;
-    t.after(() => ws.emit('close', 1000, Buffer.alloc(0)));
+    t.after(() => rpc.emit('close'));
     return connection;
   }
 

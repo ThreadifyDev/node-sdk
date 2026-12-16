@@ -68,7 +68,7 @@ export class Notification {
     };
 
     try {
-      this._connection.ws.send(JSON.stringify(ackMessage));
+      this._connection.rpc.send(JSON.stringify(ackMessage));
       this._connection._debugLog('[Notification] ACK sent');
     } catch (error) {
       console.error(`[Notification] Failed to send ACK:`, error);

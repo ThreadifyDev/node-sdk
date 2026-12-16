@@ -8,8 +8,6 @@ export interface BrowserGrant {
 }
 
 export interface BrowserConnectOptions {
-  /** grpc uses binary gRPC-Web unary calls with scoped grants and no cookies. Default: websocket. */
-  transport?: 'websocket' | 'grpc';
   /** Same-origin application proxy for archived GraphQL reads (the browser never holds the service key). */
   graphqlUrl?: string;
   serviceName?: string;
@@ -18,7 +16,9 @@ export interface BrowserConnectOptions {
 }
 
 export class ThreadifyBrowser {
-  /** @param engineUrl - Your Engine's base URL, e.g. https://threadify.example.com */
+  /** Connect to Threadify Engine over binary gRPC-Web using scoped browser grants.
+   * @param engineUrl - Your Engine's base URL, e.g. https://threadify.example.com
+   */
   static connect(engineUrl: string, options: BrowserConnectOptions): Promise<Connection>;
   static autoCapture(options: BrowserAutoCaptureOptions): BrowserAutoCapture;
 }

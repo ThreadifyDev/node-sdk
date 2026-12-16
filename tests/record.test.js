@@ -7,23 +7,23 @@ import { Connection } from '../src/Thread.js';
 const require = createRequire(import.meta.url);
 
 for (const [format, ConnectionClass] of [['ESM', Connection], ['CommonJS', require('../dist/Thread.cjs').Connection]]) {
-  // Fake Engine: answers every request on a later turn, like a real socket.
+  // Fake Engine: answers every request on a later turn, like a real transport.
   function fixture(t, respond = (q, send) => send({})) {
-    const ws = new EventEmitter(); ws.readyState = 1;
+    const rpc = new EventEmitter(); rpc.readyState = 1;
     const sent = [];
-    ws.send = raw => {
+    rpc.send = raw => {
       const q = JSON.parse(raw);
       sent.push(q);
-      setImmediate(() => respond(q, body => ws.emit('message', Buffer.from(JSON.stringify({
+      setImmediate(() => respond(q, body => rpc.emit('message', Buffer.from(JSON.stringify({
         action: q.action, requestId: q.requestId, status: 'success', ...body,
       })))));
     };
-    // Like the ws library: closing emits 'close', which rejects pending requests.
-    ws.close = () => { if (ws.readyState === 3) return; ws.readyState = 3; setImmediate(() => ws.emit('close', 1000, Buffer.alloc(0))); };
-    const connection = new ConnectionClass(ws, 'key', 'minion-focus');
+    // Like RpcTransport: closing emits 'close', which rejects pending requests.
+    rpc.close = () => { if (rpc.readyState === 3) return; rpc.readyState = 3; setImmediate(() => rpc.emit('close')); };
+    const connection = new ConnectionClass(rpc, 'key', 'minion-focus');
     connection.isConnected = true;
-    t.after(() => ws.close());
-    return { connection, sent, ws };
+    t.after(() => rpc.close());
+    return { connection, sent, rpc };
   }
 
   test(`${format}: a callback sends the key and timed step only after the callback settles`, async t => {
@@ -275,18 +275,18 @@ for (const [format, ConnectionClass] of [['ESM', Connection], ['CommonJS', requi
   });
 
   test(`${format}: close resolves even if the Engine never acknowledges it`, async t => {
-    const { connection, ws } = fixture(t, () => {});
+    const { connection, rpc } = fixture(t, () => {});
     const started = Date.now();
     await connection.close({ timeout: 0 });
     assert.ok(Date.now() - started < 2000);
-    assert.equal(ws.readyState, 3);
+    assert.equal(rpc.readyState, 3);
     assert.equal(connection.isConnected, false);
   });
 
   test(`${format}: close rejects a bad timeout without closing`, async t => {
-    const { connection, sent, ws } = fixture(t);
+    const { connection, sent, rpc } = fixture(t);
     for (const timeout of [-1, Infinity, NaN]) await assert.rejects(connection.close({ timeout }), TypeError);
-    assert.equal(ws.readyState, 1);
+    assert.equal(rpc.readyState, 1);
     assert.equal(sent.length, 0);
   });
 }

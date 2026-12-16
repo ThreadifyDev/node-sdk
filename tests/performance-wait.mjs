@@ -47,9 +47,6 @@ Rule: Finish
 const created = await fetch(url+'/v1/rulebooks', {method:'POST',headers:{Origin:url,Cookie:cookies.join('; '),'X-Threadify-CSRF':csrf,'Content-Type':'text/plain'},body:source});
 assert.equal(created.status,200,await created.text());
 const connection = await Threadify.connect(url,key,'processor');
-const counts = {};
-const send = connection.ws.send.bind(connection.ws);
-connection.ws.send = (data,...args) => {const q=JSON.parse(data);counts[q.action]=(counts[q.action]||0)+1;return send(data,...args);};
 const makeThread = () => connection.thread(randomUUID(), {label:'Performance test',rulebook:rulebook+':1'});
 const report = async (t,name,status='success',sync=true,amount=1) => {
   const ctx = await t.step(name, ctx => {
@@ -133,5 +130,5 @@ try {
   results.errors.push({message:error.message,code:error.code,stack:error.stack});
   process.exitCode=1;
 } finally {
-  results.finishedAt=new Date().toISOString();results.sentActions=counts;save();connection.ws.close();
+  results.finishedAt=new Date().toISOString();save();await connection.close();
 }

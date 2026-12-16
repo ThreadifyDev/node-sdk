@@ -26,11 +26,11 @@ function normalizeThreadKey(key) {
 }
 
 /**
- * Connection - Represents a WebSocket connection to Threadify Engine
+ * Connection - Represents a gRPC connection to Threadify Engine
  */
 export class Connection {
-  constructor(ws, apiKey, serviceName = null, graphqlUrl = null, debug = false, maxInFlight = 10) {
-    this.ws = ws;
+  constructor(rpc, apiKey, serviceName = null, graphqlUrl = null, debug = false, maxInFlight = 10) {
+    this.rpc = rpc;
     this.apiKey = apiKey;
     this.serviceName = serviceName;
     this.graphqlUrl = graphqlUrl;
@@ -277,7 +277,7 @@ export class Connection {
    * Close the thread connection
    */
   async close(options = {}) {
-    if (this.ws.readyState === 3) return;
+    if (this.rpc.readyState === 3) return;
     const timeout = options?.timeout ?? 5000;
     if (!Number.isFinite(timeout) || timeout < 0) {
       throw new TypeError('close timeout must be a non-negative number of milliseconds');
@@ -289,9 +289,9 @@ export class Connection {
     // Let running callbacks submit their report and allow requests already
     // sent to receive replies before closing, bounded by the timeout.
     await this._drainPending(timeout);
-    if (this.ws.readyState !== 1) {
+    if (this.rpc.readyState !== 1) {
       this.isConnected = false;
-      if (this.ws.readyState !== 3) this.ws.close();
+      if (this.rpc.readyState !== 3) this.rpc.close();
       return;
     }
     return new Promise((resolve) => {
@@ -300,13 +300,13 @@ export class Connection {
       const finish = () => {
         clearTimeout(timer);
         this.isConnected = false;
-        if (this.ws.readyState !== 3) this.ws.close();
+        if (this.rpc.readyState !== 3) this.rpc.close();
         resolve();
       };
 
       const responseHandler = (data) => {
         if (data.action === 'closeConnection') {
-          finish(); // Close WebSocket immediately after receiving response
+          finish(); // Close gRPC transport immediately after receiving response
           return true;
         }
         return false;
@@ -339,7 +339,7 @@ export class Connection {
     return new Promise((resolve) => {
       const check = () => {
         const idle = !this._runningSteps && this._pendingResponseHandlers.length === 0;
-        if (idle || this.ws.readyState !== 1 || Date.now() >= deadline) {
+        if (idle || this.rpc.readyState !== 1 || Date.now() >= deadline) {
           resolve();
           return;
         }
@@ -410,8 +410,8 @@ export class Connection {
    */
   _send(message, transportOptions) {
     try {
-      if (this.ws.readyState !== 1) throw connectionClosedError();
-      this.ws.send(JSON.stringify(message), transportOptions);
+      if (this.rpc.readyState !== 1) throw connectionClosedError();
+      this.rpc.send(JSON.stringify(message), transportOptions);
     } catch (error) {
       this._rejectPending(error);
       throw error;
@@ -606,13 +606,13 @@ export class Connection {
   }
 
   /**
-   * Setup notification listener for WebSocket messages
+   * Setup notification listener for incoming gRPC messages
    * Centralized dispatcher: routes responses FIFO to pending handlers,
    * then falls through to notification handling.
    * @private
    */
   _setupNotificationListener() {
-    this.ws.on('message', (data) => {
+    this.rpc.on('message', (data) => {
       try {
         const message = JSON.parse(data.toString());
 
@@ -657,18 +657,18 @@ export class Connection {
     });
 
     // Setup reconnection handling
-    this.ws.on('close', (code, reason) => {
+    this.rpc.on('close', (code, reason) => {
       const error = connectionClosedError(code, reason);
       this._rejectPending(error);
-      this._debugLog('[Thread] WebSocket closed');
+      this._debugLog('[Thread] gRPC connection closed');
       this.isConnected = false;
       this._stopHeartbeat();
     });
 
-    this.ws.on('error', (error) => {
-      this._rejectPending(error);
+    this.rpc.on('error', (error) => {
+      this._rejectPending(connectionClosedError(error?.code, error?.message));
       this._stopHeartbeat();
-      this._debugLog('[Thread] WebSocket error:', error.message);
+      this._debugLog('[Thread] gRPC connection error:', error.message);
     });
   }
 
@@ -683,7 +683,7 @@ export class Connection {
     }
 
     return new Promise((resolve, reject) => {
-      // Reconnect logic would need to be handled by creating a new WebSocket
+      // Reconnect logic would need to be handled by creating a new gRPC connection
       // For now, just resubscribe if connection is restored
       if (this.isConnected) {
         this._resubscribeAll();
@@ -703,7 +703,7 @@ export class Connection {
   _startHeartbeat() {
     this._stopHeartbeat();
     this._heartbeatInterval = setInterval(() => {
-      if (this.ws.readyState === 1) {
+      if (this.rpc.readyState === 1) {
         this._send({ action: 'heartbeat' });
       }
     }, 30000);
@@ -846,7 +846,7 @@ export class Connection {
         processed: true
       };
 
-      this.ws.send(JSON.stringify(ackMessage));
+      this.rpc.send(JSON.stringify(ackMessage));
       this._debugLog('[Connection] ACK sent');
     } catch (error) {
       console.error('[Connection] Failed to send ACK:', error);
@@ -989,7 +989,7 @@ export class ThreadInstance {
   }
 
   /**
-   * Send a message through the WebSocket connection
+   * Send a message through the gRPC connection
    * @param {Object} message - Message to send
    */
   _send(message) {
@@ -1169,8 +1169,7 @@ export class ThreadInstance {
     const endData = { status };
     if (typeof reason === 'string' && reason) endData.reason = reason;
     else if (typeof reason === 'object' && reason !== null) {
-      // The Engine accepts status and reason. Ignore extra object properties
-      // consistently across the JSON and typed protobuf transports.
+      // The Engine accepts status and reason; ignore extra object properties.
       if (reason.status !== undefined) endData.status = reason.status;
       if (reason.reason !== undefined) endData.reason = reason.reason;
     }
@@ -1205,22 +1204,23 @@ export class ThreadInstance {
   }
 }
 
-/** Preserve explicit policy close reasons without guessing why an ordinary disconnect occurred. */
-export function connectionClosedError(closeCode, rawReason) {
-  const reason = rawReason?.toString() || '';
+/** Preserve explicit gRPC policy reasons without guessing why an ordinary disconnect occurred. */
+export function connectionClosedError(code, rawReason) {
+  const grpcCode = typeof code === 'string' ? code.toUpperCase() : '';
+  const reason = (rawReason ?? (typeof code === 'string' && !/^[A-Z0-9_]+$/.test(code) ? code : ''))?.toString() || '';
+  const normalized = reason.toLowerCase();
   const error = new Error('Threadify connection closed before the operation was acknowledged; its outcome may be unknown');
   error.code = 'THREADIFY_CONNECTION_CLOSED';
   error.status = 502;
-  error.closeCode = closeCode;
-  if (closeCode === 1008 && reason === 'registry_allowance_exceeded') {
+  if (normalized === 'registry_allowance_exceeded' || (grpcCode === 'RESOURCE_EXHAUSTED' && normalized.includes('registry allowance exceeded'))) {
     error.message = 'Threadify Registry allowance exceeded';
     error.code = 'THREADIFY_ALLOWANCE_EXCEEDED';
     error.status = 429;
-  } else if (closeCode === 1008 && reason === 'license_unavailable') {
+  } else if (normalized === 'license_unavailable' || (grpcCode === 'PERMISSION_DENIED' && normalized.includes('license unavailable'))) {
     error.message = 'Threadify license is unavailable';
     error.code = 'THREADIFY_LICENSE_UNAVAILABLE';
     error.status = 503;
-  } else if (closeCode === 1013 && reason === 'accounting_unavailable') {
+  } else if (normalized === 'accounting_unavailable' || (grpcCode === 'UNAVAILABLE' && normalized.includes('accounting unavailable'))) {
     error.message = 'Threadify accounting is unavailable';
     error.code = 'THREADIFY_ACCOUNTING_UNAVAILABLE';
     error.status = 503;

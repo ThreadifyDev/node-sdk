@@ -33,10 +33,10 @@ const connection = await Threadify.connect(
 ```
 
 The Engine URL is required: Threadify is self-hosted, so there is no default
-Engine. Use the URL from **Settings → Engine**. The SDK derives the WebSocket and
-GraphQL paths from it, and keeps reverse-proxy prefixes such as
-`https://example.com/threadify`. `Threadify.create({ engineUrl, apiKey, serviceName })`
-takes the same URL.
+Engine. Use the URL from **Settings → Engine**. The SDK connects over native gRPC
+(Node) or binary gRPC-Web (browser), derives the GraphQL path from the same URL,
+and keeps reverse-proxy prefixes such as `https://example.com/threadify`.
+`Threadify.create({ engineUrl, apiKey, serviceName })` takes the same URL.
 
 ## Record a step
 
@@ -103,28 +103,17 @@ const conn = await Threadify.connect(engineUrl, apiKey, "orders", {
 
 A thrown error allows a retry. Use `ctx.failed` for a permanent rejection. Inside the callback, `await ctx.step(name, fn)` saves an additional checkpoint. See the [matching rulebook](https://docs.threadify.dev/core-concepts/jobs/triggered-steps#trigger-it-from-a-rule).
 
-## Opt in to gRPC
+## Transport (gRPC and gRPC-Web)
 
-An Engine that supports the versioned SDK RPC service accepts native gRPC from
-Node and gRPC-Web from browsers. Select the transport explicitly:
-
-```javascript
-const connection = await Threadify.connect(
-  'https://threadify.example.com',
-  process.env.THREADIFY_API_KEY,
-  'orders-service',
-  { transport: 'grpc' }
-);
-```
+The Node SDK uses native HTTP/2 gRPC exclusively and the browser entry point uses
+binary gRPC-Web exclusively. There is no WebSocket transport or automatic fallback.
 
 The same `thread()`, `step()`, `can()`, `waitFor()`, subscriptions and archived
 read APIs apply. Unary calls carry typed protobuf requests; native server events
 use a separate server stream and acknowledgements remain unary. Caller deadlines
-and abort signals cancel the corresponding RPC. GraphQL still serves archived
-reads. HTTPS uses TLS, including certificate verification.
+and abort signals cancel the corresponding RPC. GraphQL serves archived reads.
+HTTPS uses TLS, including certificate verification.
 
-WebSocket remains the default during migration. A gRPC connection failure is
-reported directly; the SDK never falls back or automatically replays operations.
 Use an Engine that exposes HTTP/2 gRPC at the same base URL, including its proxy
 prefix. If the Engine runs multiple replicas, configure session affinity for all
 RPCs using the `x-threadify-session` metadata returned by `Connect`; sessions
@@ -182,11 +171,11 @@ await thread.step('order_placed', ctx => ctx.addContext({ orderId }));
 A browser can also call `connection.step(key, name, fn)` directly when the grant
 allows both `startThread` and `recordThreadEvent` for that key.
 
-Add `transport: 'grpc'` to these browser options to use binary gRPC-Web. The
-browser connects directly to the Engine using the same scoped grant and grant
-renewal callback. Requests omit cookies, reject redirects, and require the
-Engine's origin allowlist and gRPC-Web CORS configuration. Browser operations
-are unary, including waits; no native browser HTTP/2 or WebSocket is required.
+`ThreadifyBrowser` uses binary gRPC-Web directly against the Engine with the
+same scoped grant and grant renewal callback. Requests omit cookies, reject
+redirects, require HTTPS outside loopback development, and require the Engine's
+origin allowlist and gRPC-Web CORS configuration. Browser operations are unary,
+including waits; no native browser HTTP/2 or WebSocket is required.
 
 ### Mark elements instead of writing JavaScript
 

@@ -4,21 +4,21 @@ import { EventEmitter } from 'node:events';
 import { Connection, ThreadInstance } from '../src/Thread.js';
 
 function makeConnection() {
-  const ws = new EventEmitter();
+  const rpc = new EventEmitter();
   const sent = [];
-  ws.readyState = 1;
-  ws.send = (raw) => sent.push(JSON.parse(raw));
-  ws.close = () => {
-    ws.readyState = 3;
+  rpc.readyState = 1;
+  rpc.send = (raw) => sent.push(JSON.parse(raw));
+  rpc.close = () => {
+    rpc.readyState = 3;
   };
-  const connection = new Connection(ws, 'test-api-key', 'sdk-test');
+  const connection = new Connection(rpc, 'test-api-key', 'sdk-test');
   connection.isConnected = true;
   connection._stopHeartbeat();
-  return { ws, sent, connection };
+  return { rpc, sent, connection };
 }
 
 test('join registers joined ThreadInstance in connection.threads, reuses existing instance, and clears pending handler', async () => {
-  const { ws, sent, connection } = makeConnection();
+  const { rpc, sent, connection } = makeConnection();
   const pending = connection.join('thread-same-team', 'supplier');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].action, 'joinThread');
@@ -27,7 +27,7 @@ test('join registers joined ThreadInstance in connection.threads, reuses existin
   assert.equal(typeof sent[0].requestId, 'string');
   assert.ok(sent[0].requestId.length > 0);
 
-  ws.emit('message', Buffer.from(JSON.stringify({
+  rpc.emit('message', Buffer.from(JSON.stringify({
     action: 'joinThread',
     requestId: sent[0].requestId,
     status: 'success',
@@ -46,7 +46,7 @@ test('join registers joined ThreadInstance in connection.threads, reuses existin
 
   // Joining the same threadId again reuses the existing ThreadInstance.
   const pendingReuse = connection.join('thread-same-team', 'observer');
-  ws.emit('message', Buffer.from(JSON.stringify({
+  rpc.emit('message', Buffer.from(JSON.stringify({
     action: 'joinThread',
     requestId: sent[1].requestId,
     status: 'success',
@@ -63,7 +63,7 @@ test('join registers joined ThreadInstance in connection.threads, reuses existin
 
 for (const action of ['joinThread', 'error']) {
   test(`join rejects with code=invite_required and response metadata on action=${action}`, async () => {
-    const { ws, sent, connection } = makeConnection();
+    const { rpc, sent, connection } = makeConnection();
     const pending = connection.join('other-team-thread', 'supplier');
     const payload = {
       action,
@@ -72,7 +72,7 @@ for (const action of ['joinThread', 'error']) {
       code: 'invite_required',
       message: "Joining another team's thread requires an invite token"
     };
-    ws.emit('message', Buffer.from(JSON.stringify(payload)));
+    rpc.emit('message', Buffer.from(JSON.stringify(payload)));
 
     await assert.rejects(pending, (err) => {
       assert.ok(err instanceof Error);
@@ -86,7 +86,7 @@ for (const action of ['joinThread', 'error']) {
 }
 
 test('join fills clear invite_required message when server omits message', async () => {
-  const { ws, sent, connection } = makeConnection();
+  const { rpc, sent, connection } = makeConnection();
   const pending = connection.join('other-team-thread');
   const payload = {
     action: 'joinThread',
@@ -94,7 +94,7 @@ test('join fills clear invite_required message when server omits message', async
     status: 'error',
     code: 'invite_required'
   };
-  ws.emit('message', Buffer.from(JSON.stringify(payload)));
+  rpc.emit('message', Buffer.from(JSON.stringify(payload)));
 
   await assert.rejects(pending, (err) => {
     assert.equal(err.code, 'invite_required');
@@ -105,19 +105,19 @@ test('join fills clear invite_required message when server omits message', async
 });
 
 test('concurrent joins correlate responses by requestId and ignore unrelated errors', async () => {
-  const { ws, sent, connection } = makeConnection();
+  const { rpc, sent, connection } = makeConnection();
   const first = connection.join('thread-a', 'buyer');
   const second = connection.join('thread-b', 'seller');
   assert.equal(sent.length, 2);
   assert.notEqual(sent[0].requestId, sent[1].requestId);
 
   // Unrelated action="error" (no requestId and mismatched requestId) must not reject either join.
-  ws.emit('message', Buffer.from(JSON.stringify({
+  rpc.emit('message', Buffer.from(JSON.stringify({
     action: 'error',
     status: 'error',
     message: 'unrelated global error'
   })));
-  ws.emit('message', Buffer.from(JSON.stringify({
+  rpc.emit('message', Buffer.from(JSON.stringify({
     action: 'error',
     requestId: 'other-request-id',
     status: 'error',
@@ -125,7 +125,7 @@ test('concurrent joins correlate responses by requestId and ignore unrelated err
   })));
 
   // Reply out of order: second finishes before first.
-  ws.emit('message', Buffer.from(JSON.stringify({
+  rpc.emit('message', Buffer.from(JSON.stringify({
     action: 'joinThread',
     requestId: sent[1].requestId,
     status: 'success',
@@ -133,7 +133,7 @@ test('concurrent joins correlate responses by requestId and ignore unrelated err
     role: 'seller',
     accessLevel: 'participant'
   })));
-  ws.emit('message', Buffer.from(JSON.stringify({
+  rpc.emit('message', Buffer.from(JSON.stringify({
     action: 'joinThread',
     requestId: sent[0].requestId,
     status: 'success',
@@ -166,8 +166,8 @@ test('join timeout clears pending response handler', async (t) => {
   assert.equal(connection._pendingResponseHandlers.length, 0);
 });
 
-test('inviteParty includes threadId in the WebSocket payload', async () => {
-  const { ws, sent, connection } = makeConnection();
+test('inviteParty includes threadId in the RPC payload', async () => {
+  const { rpc, sent, connection } = makeConnection();
   const thread = new ThreadInstance(connection, 'thread-abc', null, 'owner', 'owner', {});
 
   const pending = thread.inviteParty({ role: 'supplier', accessLevel: 'observer', expiresIn: '12h' });
@@ -181,7 +181,7 @@ test('inviteParty includes threadId in the WebSocket payload', async () => {
     expiresIn: '12h'
   });
 
-  ws.emit('message', Buffer.from(JSON.stringify({
+  rpc.emit('message', Buffer.from(JSON.stringify({
     action: 'inviteParty',
     requestId: sent[0].requestId,
     status: 'success',

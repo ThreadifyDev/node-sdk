@@ -1,16 +1,14 @@
-import WebSocket from 'ws';
 import { Connection, ThreadInstance, connectionClosedError } from './Thread.js';
 import { Notification } from './Notification.js';
 import { DataRetriever } from './DataRetriever.js';
 import { engineEndpoints } from './Endpoints.js';
-import { GrpcSocket } from './GrpcSocket.js';
+import { GrpcTransport } from './GrpcTransport.js';
 import { step, NonRetryableError, markSdkConnected } from './Jobs.js';
 
 /**
  * @typedef {Object} ThreadifyConnectOptions
  * @property {boolean} [debug=false] - Enable debug logging
  * @property {number} [maxInFlight=10] - Maximum number of unACKed notifications (1-100)
- * @property {'websocket'|'grpc'} [transport='websocket'] - Explicit transport selection; never falls back
  * @property {Array<import('../index.js').TriggeredStepDefinition>} [steps=[]] - Triggered steps to register on connect
  * @property {number} [stepConcurrency=10] - Maximum concurrent triggered step runs for this worker (1-100)
  */
@@ -19,8 +17,8 @@ import { step, NonRetryableError, markSdkConnected } from './Jobs.js';
  * Threadify SDK - Main entry point for connecting to Threadify Engine
  * @example
  * import { Threadify } from '@threadify/sdk';
- * 
- * // Connect to your Engine; the SDK derives its WebSocket and GraphQL paths.
+ *
+ * // Connect to your Engine over native gRPC; the SDK derives the GraphQL path.
  * const connection = await Threadify.connect('https://threadify.example.com', 'api-key', 'my-service');
  *
  * // With options
@@ -50,23 +48,23 @@ export class Threadify {
    * });
    */
   static async connect(engineUrl, apiKey, serviceName = null, options = {}) {
-    const { wsUrl, graphqlUrl } = engineEndpoints(engineUrl);
+    const { engineUrl: normalizedUrl, graphqlUrl } = engineEndpoints(engineUrl);
     if (!apiKey || typeof apiKey !== 'string') {
       throw new Error('API key is required and must be a string');
     }
     if (options && ['engineUrl', 'url', 'wsUrl', 'graphqlUrl'].some(key => options[key] !== undefined)) {
       throw new Error('Pass the Engine URL as the first argument to connect(); url, wsUrl and graphqlUrl options were removed');
     }
+    if (options && options.transport !== undefined) {
+      throw new Error('The transport option was removed; @threadify/sdk uses native gRPC exclusively');
+    }
 
     const {
       debug = false,
       maxInFlight = 10,
-      transport = 'websocket',
       steps = [],
       stepConcurrency = 10
     } = options;
-
-    if (!['websocket', 'grpc'].includes(transport)) throw new TypeError('transport must be websocket or grpc');
 
     // Validate maxInFlight
     if (maxInFlight < 1 || maxInFlight > 100) {
@@ -81,9 +79,9 @@ export class Threadify {
     markSdkConnected();
 
     return new Promise((resolve, reject) => {
-      const ws = transport === 'grpc' ? new GrpcSocket(engineUrl) : new WebSocket(wsUrl);
+      const rpc = new GrpcTransport(normalizedUrl);
       // Initialize Connection with GraphQL URL, debug flag, and maxInFlight
-      const connection = new Connection(ws, apiKey, serviceName, graphqlUrl, debug, maxInFlight);
+      const connection = new Connection(rpc, apiKey, serviceName, graphqlUrl, debug, maxInFlight);
 
       let settled = false;
       let timeout;
@@ -93,7 +91,7 @@ export class Threadify {
         clearTimeout(timeout);
         reject(error);
       };
-      ws.on('open', () => {
+      rpc.on('open', () => {
         // Send connect message with maxInFlight
         const connectMessage = {
           action: 'connect',
@@ -102,8 +100,8 @@ export class Threadify {
           maxInFlight
         };
 
-        connection._debugLog('WebSocket opened, sending connect message with maxInFlight:', maxInFlight);
-        ws.send(JSON.stringify(connectMessage));
+        connection._debugLog('gRPC transport ready, sending connect message with maxInFlight:', maxInFlight);
+        rpc.send(JSON.stringify(connectMessage));
       });
 
       // Set up one-time handler for connect response only
@@ -114,7 +112,7 @@ export class Threadify {
 
           // Handle connect response
           if (message.action === 'connect') {
-            ws.off('message', connectHandler); // Remove this handler after connect
+            rpc.off('message', connectHandler); // Remove this handler after connect
             if (message.status === 'success') {
               connection.isConnected = true;
               connection._debugLog('Connection successful');
@@ -127,8 +125,8 @@ export class Threadify {
                   },
                   (regErr) => {
                     connection.isConnected = false;
-                    ws.close();
                     fail(regErr);
+                    rpc.close();
                   }
                 );
               } else {
@@ -136,35 +134,29 @@ export class Threadify {
                 resolve(connection);
               }
             } else {
-              fail(new Error(message.message || 'Connection failed'));
-              ws.close();
+              const err = new Error(message.message || 'Connection failed');
+              if (message.code) err.code = message.code;
+              fail(err);
+              rpc.close();
             }
           }
         } catch (e) {
-          connection._debugLog('Failed to parse WebSocket message:', e.message);
+          connection._debugLog('Failed to parse gRPC message:', e.message);
           if (debug) {
             console.error('[DEBUG] Raw data:', data.toString());
           }
         }
       };
-      
-      ws.on('message', connectHandler);
 
-      // A denied HTTP upgrade is a policy response, not an opaque network failure.
-      ws.on('unexpected-response', (_request, response) => {
-        const error = new Error(`Threadify connection rejected: HTTP ${response.statusCode}`);
-        error.status = response.statusCode;
-        error.code = response.statusCode === 429 ? 'THREADIFY_ALLOWANCE_EXCEEDED' : response.statusCode === 503 ? 'THREADIFY_LICENSE_UNAVAILABLE' : 'THREADIFY_HTTP_ERROR';
-        response.resume();
-        fail(error);
-        ws.close();
+      rpc.on('message', connectHandler);
+
+      rpc.on('error', (error) => {
+        const err = new Error(`gRPC error: ${error.message}`);
+        if (error.code) err.code = error.code;
+        fail(err);
       });
 
-      ws.on('error', (error) => {
-        fail(new Error(`${transport === 'grpc' ? 'gRPC' : 'WebSocket'} error: ${error.message}`));
-      });
-
-      ws.on('close', (code, reason) => {
+      rpc.on('close', (code, reason) => {
         fail(connectionClosedError(code, reason));
         connection.isConnected = false;
       });
@@ -173,7 +165,7 @@ export class Threadify {
       timeout = setTimeout(() => {
         if (!settled) {
           fail(new Error('Connection timeout'));
-          ws.close();
+          rpc.close();
         }
       }, 10000);
     });

@@ -1,14 +1,14 @@
 import { GrpcWebFetchTransport } from '@protobuf-ts/grpcweb-transport';
-import { RpcSocket } from './RpcSocket.js';
+import { RpcTransport } from './RpcTransport.js';
 import { engineEndpoints } from './Endpoints.js';
 
 /** Unary gRPC-Web uses only the scoped grant, including for same-origin calls. */
-export class GrpcWebSocket extends RpcSocket {
+export class GrpcWebTransport extends RpcTransport {
   constructor(engineUrl) {
-    engineEndpoints(engineUrl);
+    const { engineUrl: baseUrl } = engineEndpoints(engineUrl);
     if (typeof globalThis.fetch !== 'function') throw new Error('gRPC-Web requires fetch');
     super(new GrpcWebFetchTransport({
-      baseUrl: new URL(engineUrl).href.replace(/\/+$/, ''),
+      baseUrl,
       format: 'binary',
       fetchInit: { credentials: 'omit', redirect: 'error' }
     }));

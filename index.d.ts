@@ -14,8 +14,6 @@ export interface ThreadRefQueryOptions {
 }
 
 export interface ThreadifyConnectOptions {
-  /** Opt in to native gRPC; websocket remains the compatibility default. No automatic fallback. */
-  transport?: 'websocket' | 'grpc';
   /** Enable debug logging (default: false) */
   debug?: boolean;
   /** How many notifications may await acknowledgement at once, 1-100 (default: 10) */
@@ -394,7 +392,7 @@ export class ThreadInstance {
 }
 
 export class Connection {
-  /** Connection status (WebSocket or native gRPC) */
+  /** Connection status (native gRPC or browser gRPC-Web) */
   readonly isConnected: boolean;
   /** GraphQL endpoint URL */
   readonly graphqlUrl: string;
@@ -518,9 +516,9 @@ export class Threadify {
   static readonly FOR_PARTICIPANT: 'participant';
 
   /**
-   * Connect to Threadify Engine
+   * Connect to Threadify Engine over native gRPC
    * @param engineUrl - Your Engine's base URL, e.g. https://threadify.example.com.
-   *   The SDK derives its WebSocket and GraphQL paths, including reverse-proxy prefixes.
+   *   The SDK connects over native gRPC and derives the GraphQL path, including reverse-proxy prefixes.
    * @param apiKey - Your API key
    * @param serviceName - Optional service name for identification
    * @param options - Connection options
@@ -534,7 +532,6 @@ export class Threadify {
    * @returns Configured Threadify instance
    */
   static create(config: {
-    transport?: 'websocket' | 'grpc';
     /** Your Engine's base URL, e.g. https://threadify.example.com */
     engineUrl: string;
     apiKey: string;

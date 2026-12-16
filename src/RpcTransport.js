@@ -24,7 +24,7 @@ function responseObject(response) {
 }
 
 /** Internal event adapter shared by the native and browser RPC transports. */
-export class RpcSocket {
+export class RpcTransport {
   constructor(transport, { watch = false, pathPrefix = '' } = {}) {
     this.transport = transport;
     this.watch = watch;
@@ -64,10 +64,6 @@ export class RpcSocket {
   send(value, options = {}) {
     if (this.readyState !== 1) throw new Error('Threadify gRPC connection is closed');
     const message = JSON.parse(value);
-    if (message.action === 'cancelWait') {
-      this.cancelRequest(message.targetRequestId);
-      return;
-    }
     const method = this.methods.get(operations[message.action]);
     if (!method) throw new Error(`Unsupported Threadify gRPC operation: ${message.action}`);
     if (message.action !== 'connect' && !this.sessionId) throw new Error('Threadify gRPC session is not connected');
@@ -168,16 +164,16 @@ export class RpcSocket {
   fail(error) {
     if (this.readyState === 3) return;
     this.emit('error', error);
-    this.close();
+    this.close(error?.code, error?.message);
   }
 
-  close() {
+  close(code, reason = 'Threadify gRPC connection closed') {
     if (this.readyState === 3) return;
     this.readyState = 3;
     for (const abort of this.pending.values()) abort.abort();
     this.pending.clear();
     this.watchAbort?.abort();
     this.transport.close?.();
-    this.emit('close', 1000, 'Threadify gRPC connection closed');
+    this.emit('close', code, reason);
   }
 }

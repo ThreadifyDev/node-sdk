@@ -24,4 +24,4 @@ try {
   await assert.rejects(b.thread(freeKey), /completed thread/);
   await assert.rejects(free.step('late', () => {}), /completed thread/);
   console.log(JSON.stringify({ threadId: free.threadId, threadKey: freeKey, rulebookThreadId: first.threadId }));
-} finally { a.ws.close(); b.ws.close(); }
+} finally { await Promise.allSettled([a.close(), b.close()]); }

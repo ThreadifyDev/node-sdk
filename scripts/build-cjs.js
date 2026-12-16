@@ -15,10 +15,9 @@ const __dirname = path.dirname(__filename);
 const srcDir = path.join(__dirname, '..', 'src');
 const distDir = path.join(__dirname, '..', 'dist');
 
-// Ensure dist directory exists
-if (!fs.existsSync(distDir)) {
-  fs.mkdirSync(distDir, { recursive: true });
-}
+// Start with a clean dist directory so removed or renamed files never linger
+fs.rmSync(distDir, { recursive: true, force: true });
+fs.mkdirSync(distDir, { recursive: true });
 
 /**
  * Convert ESM to CommonJS
@@ -27,7 +26,7 @@ function convertToCommonJS(content, filename) {
   let converted = content;
 
   // Convert import statements
-  // import WebSocket from 'ws' -> const WebSocket = require('ws')
+  // import Foo from 'pkg' -> const Foo = require('pkg')
   converted = converted.replace(
     /import\s+(\w+)\s+from\s+['"]([^'"]+)['"]/g,
     'const $1 = require(\'$2\')'

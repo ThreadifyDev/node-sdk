@@ -1,14 +1,14 @@
-import { GrpcTransport } from '@protobuf-ts/grpc-transport';
+import { GrpcTransport as ProtobufGrpcTransport } from '@protobuf-ts/grpc-transport';
 import { credentials } from '@grpc/grpc-js';
-import { RpcSocket } from './RpcSocket.js';
+import { RpcTransport } from './RpcTransport.js';
 import { engineEndpoints } from './Endpoints.js';
 
 /** Native HTTP/2 gRPC; HTTPS always uses TLS and never falls back to plaintext. */
-export class GrpcSocket extends RpcSocket {
+export class GrpcTransport extends RpcTransport {
   constructor(engineUrl) {
-    engineEndpoints(engineUrl);
-    const address = new URL(engineUrl);
-    const transport = new GrpcTransport({
+    const { engineUrl: normalized } = engineEndpoints(engineUrl);
+    const address = new URL(normalized);
+    const transport = new ProtobufGrpcTransport({
       host: `${address.hostname}:${address.port || (address.protocol === 'https:' ? '443' : '80')}`,
       channelCredentials: address.protocol === 'https:' ? credentials.createSsl() : credentials.createInsecure(),
       clientOptions: {

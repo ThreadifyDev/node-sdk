@@ -29,12 +29,9 @@ export function request(connection, message, options = {}) {
     let timer;
     let sent = false;
     const cancelRemote = () => {
-      if (sent && typeof connection.ws.cancelRequest === 'function') {
-        connection.ws.cancelRequest(requestId);
-        return;
+      if (sent && typeof connection.rpc.cancelRequest === 'function') {
+        connection.rpc.cancelRequest(requestId);
       }
-      if (!sent || !(message.await || message.waitFor) || connection.ws.readyState !== 1) return;
-      try { connection._send({ action: 'cancelWait', targetRequestId: requestId }); } catch { /* Transport already rejected its requests. */ }
     };
     const cleanup = () => {
       clearTimeout(timer);

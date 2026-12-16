@@ -11,7 +11,5 @@ export function engineEndpoints(engineUrl) {
     throw new Error('engineUrl must use HTTP or HTTPS without credentials, a query or a fragment');
   }
   const address = base.href.replace(/\/+$/, '');
-  const socket = new URL(address + '/threads');
-  socket.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
-  return { wsUrl: socket.href, graphqlUrl: address + '/graphql' };
+  return { engineUrl: address, graphqlUrl: address + '/graphql' };
 }

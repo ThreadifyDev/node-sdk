@@ -31,9 +31,9 @@ const payment = await connection.step('order:ORD-12345', 'payment_processed',
 ---
 
 The Engine URL is the first argument and is required: use the URL from
-**Settings → Engine**. The SDK derives its WebSocket and GraphQL paths
-automatically, including any proxy prefix. `Threadify.create({ engineUrl, apiKey, serviceName })`
-takes the same URL.
+**Settings → Engine**. The SDK connects over native gRPC (or gRPC-Web in the
+browser) and derives its GraphQL path automatically, including any proxy prefix.
+`Threadify.create({ engineUrl, apiKey, serviceName })` takes the same URL.
 
 ### Immediate step lifecycle
 
@@ -108,7 +108,7 @@ For OpenTelemetry spans, use the standalone `threadify-otel` collector binary
 ## Core Concepts
 
 ### 1. **Connection**
-One shared WebSocket or gRPC connection handles authentication, reports, subscriptions and trigger-only steps for a service.
+One shared native gRPC connection (or gRPC-Web session in the browser) handles authentication, reports, subscriptions and trigger-only steps for a service.
 
 ### 2. **Thread**
 A workflow execution instance. Can be rulebook-based (with validation rules) or free-form.
@@ -526,7 +526,7 @@ failures.forEach(f => {
 
 ## Real-Time Notifications
 
-Threadify provides a push-based notification system for real-time validation alerts. Notifications are delivered via WebSocket or native gRPC (`transport: 'grpc'`) with automatic deduplication and flow control.
+Threadify provides a push-based notification system for real-time validation alerts. Notifications are delivered over a native gRPC server stream with unary acknowledgements, automatic deduplication, and flow control.
 
 ### Connecting with Notifications
 

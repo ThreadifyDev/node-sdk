@@ -1,5 +1,6 @@
 import { step, Threadify } from '../index.js';
 import type { Connection, ThreadInstance, StepResult } from '../index.js';
+import { ThreadifyBrowser } from '../browser.js';
 import type { Connection as BrowserConnection, StepScope } from '../browser.js';
 
 declare const thread: ThreadInstance;
@@ -48,3 +49,9 @@ Threadify.connect('https://engine.test', 'key', 'orders', { steps: [receipt] });
 step('missing', () => {});
 // @ts-expect-error Immediate calls belong on a thread or connection.
 step('immediate', () => {}, { triggerOnly: false });
+// @ts-expect-error The transport option was removed.
+Threadify.connect('https://engine.test', 'key', 'orders', { transport: 'websocket' });
+// @ts-expect-error The transport option was removed.
+Threadify.create({ engineUrl: 'https://engine.test', apiKey: 'key', transport: 'grpc' });
+// @ts-expect-error The transport option was removed.
+ThreadifyBrowser.connect('https://engine.test', { transport: 'websocket', getAccessToken: () => ({ token: 'tfb_1', expires_at: '' }) });

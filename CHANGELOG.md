@@ -15,12 +15,14 @@ All notable changes to the Threadify SDK will be documented in this file.
   for validation and read `ctx.result` after awaiting the step.
 
 ### Added
-- Opt-in `transport: 'grpc'` for native Node gRPC and browser gRPC-Web, using
-  generated codecs from the shared `threadify.v1.ThreadifyService` contract.
-  Existing SDK methods, scoped browser grants and GraphQL reads are preserved.
-  Native notifications use a server stream; acknowledgements and browser
-  operations use unary RPCs. Deadlines and cancellation reach the Engine.
-  WebSocket remains the compatibility default, with no automatic fallback.
+- Native Node HTTP/2 gRPC (`@threadify/sdk`) and browser binary gRPC-Web
+  (`@threadify/sdk/browser`) are now the sole transports, using generated codecs
+  from the shared `threadify.v1.ThreadifyService` contract. Existing SDK
+  methods, scoped browser grants and GraphQL reads are preserved. Native
+  notifications use a server stream; acknowledgements and browser operations use
+  unary RPCs, and deadlines and cancellation reach the Engine. WebSocket
+  transport, the `ws` dependency, automatic fallback, and the `transport` option
+  have been removed.
 - Browser sessions now support keyed `connection.step(threadKey, stepName, fn)`
   when the browser capability grant allows `startThread`, `recordThreadEvent`,
   and the exact `threadKey`.

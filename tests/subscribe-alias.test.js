@@ -4,11 +4,11 @@ import { EventEmitter } from 'node:events';
 import { Connection } from '../src/Thread.js';
 
 test('subscribe accepts the rulebook spelling of thread events ($thread.completed)', () => {
-  const ws = new EventEmitter();
-  ws.readyState = 1;
+  const rpc = new EventEmitter();
+  rpc.readyState = 1;
   const sent = [];
-  ws.send = (data) => sent.push(JSON.parse(data));
-  const connection = new Connection(ws, 'test-api-key', 'sdk-test');
+  rpc.send = (data) => sent.push(JSON.parse(data));
+  const connection = new Connection(rpc, 'test-api-key', 'sdk-test');
   connection.isConnected = true;
 
   const calls = [];
@@ -24,7 +24,7 @@ test('subscribe accepts the rulebook spelling of thread events ($thread.complete
   connection.unsubscribe('$thread.completed', 'global');
   assert.ok(!connection.notificationHandlers.has('thread.completed:global'));
 
-  // Close the socket so the connection's timers stop and the test can exit.
-  ws.readyState = 3;
-  ws.emit('close', 1000, Buffer.alloc(0));
+  // Close the transport so the connection's timers stop and the test can exit.
+  rpc.readyState = 3;
+  rpc.emit('close');
 });

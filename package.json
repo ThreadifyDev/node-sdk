@@ -49,8 +49,7 @@
     "@protobuf-ts/grpc-transport": "^2.11.1",
     "@protobuf-ts/grpcweb-transport": "^2.11.1",
     "@protobuf-ts/runtime": "^2.11.1",
-    "@protobuf-ts/runtime-rpc": "^2.11.1",
-    "ws": "^8.14.2"
+    "@protobuf-ts/runtime-rpc": "^2.11.1"
   },
   "engines": {
     "node": ">=16.0.0"
