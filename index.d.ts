@@ -366,7 +366,7 @@ export class ThreadInstance {
   inviteParty(options: InvitePartyOptions): Promise<InvitePartyResponse>;
 
   /**
-   * Cancel the thread. Use this when a run without a rulebook is abandoned.
+   * Cancel the thread when a run is abandoned.
    * @param reason - Optional reason (string) or data object
    * @example
    * await thread.cancel('Order cancelled by customer');
@@ -374,9 +374,8 @@ export class ThreadInstance {
   cancel(reason?: string | Record<string, any>): Promise<ThreadEndResult>;
 
   /**
-   * Mark the thread as completed on the server
-   * Useful for threads without rulebooks
-   * Requires appropriate permissions (owner or participant with thread.close permission)
+   * Mark the thread as completed on the server.
+   * Requires appropriate permissions (owner or participant with thread.end permission).
    * @param reason - Optional reason for completion (string) or data object
    * @returns Promise resolving to completion response
    * @example
@@ -643,13 +642,13 @@ export interface StepRetryOptions {
   readonly backoff?: string | number;
 }
 
-export interface TriggeredStepOptions {
-  readonly triggerOnly: true;
+export interface TriggeredStepOptions<Input extends Record<string, any> = Record<string, JobJson>, Output = JobJson | void> {
   readonly description?: string;
   readonly version?: string | number;
   readonly inputSchema?: Record<string, any>;
   readonly timeout?: string | number;
   readonly retries?: StepRetryOptions;
+  readonly run: (ctx: TriggeredStepContext<Input>) => Promise<Output> | Output;
 }
 
 export interface TriggeredStepDefinition<Input extends Record<string, any> = Record<string, JobJson>, Output = JobJson | void> {
@@ -660,7 +659,6 @@ export interface TriggeredStepDefinition<Input extends Record<string, any> = Rec
   readonly timeoutMs: number;
   readonly retryAttempts: number;
   readonly retryBackoffMs: number;
-  readonly triggerOnly: true;
   readonly run: (ctx: TriggeredStepContext<Input>) => Promise<Output> | Output;
 }
 
@@ -669,8 +667,7 @@ export class NonRetryableError extends Error {
   constructor(message?: string);
 }
 
-export function step<Input extends Record<string, any> = Record<string, JobJson>, Output = JobJson | void>(
+export function triggeredStep<Input extends Record<string, any> = Record<string, JobJson>, Output = JobJson | void>(
   name: string,
-  fn: (ctx: TriggeredStepContext<Input>) => Promise<Output> | Output,
-  options: TriggeredStepOptions
+  options: TriggeredStepOptions<Input, Output>
 ): TriggeredStepDefinition<Input, Output>;

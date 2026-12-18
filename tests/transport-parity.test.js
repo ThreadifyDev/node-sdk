@@ -7,7 +7,7 @@ import { Server, ServerCredentials, Metadata } from '@grpc/grpc-js';
 import { Threadify } from '../src/index.js';
 import { ThreadifyBrowser } from '../src/browser.js';
 import { request } from '../src/Wait.js';
-import { AppJobRunner, step, NonRetryableError } from '../src/Jobs.js';
+import { AppJobRunner, triggeredStep, NonRetryableError } from '../src/Jobs.js';
 import { ThreadifyService, OperationResponse } from '../src/generated/threadify/v1/sdk.js';
 
 const actions = {
@@ -315,16 +315,21 @@ test('grpc: raw AppJobRunner registration, checkpoints, heartbeats, failure and 
   const connection = await connect(t, fixture, 'job-worker');
   const runner = connection._jobRunner;
   let reran = false;
-  const definition = step('parity-grpc', async ctx => {
-    const cached = await ctx.step('cached', () => { reran = true; });
-    assert.deepEqual(cached, { cached: 7 });
-    await delay(20);
-    await ctx.step('saved', () => [0, false, null], { context: () => ({ count: 0, valid: false }), refs: () => ({ order: 42 }), privateKeys: ['secret'] });
-    return null;
-  }, { triggerOnly: true, timeout: '1m', retries: { attempts: 2, backoff: '1s' }, inputSchema: { type: 'object' } });
-  const failDefinition = step('parity-fail-grpc', async () => { throw new NonRetryableError('bad input'); }, { triggerOnly: true });
+  const definition = triggeredStep('parity-grpc', {
+    timeout: '1m',
+    retries: { attempts: 2, backoff: '1s' },
+    inputSchema: { type: 'object' },
+    run: async ctx => {
+      const cached = await ctx.step('cached', () => { reran = true; });
+      assert.deepEqual(cached, { cached: 7 });
+      await delay(20);
+      await ctx.step('saved', () => [0, false, null], { context: () => ({ count: 0, valid: false }), refs: () => ({ order: 42 }), privateKeys: ['secret'] });
+      return null;
+    },
+  });
+  const failDefinition = triggeredStep('parity-fail-grpc', { run: async () => { throw new NonRetryableError('bad input'); } });
   let releaseRun;
-  const holdingDefinition = step('parity-hold-grpc', async () => { await new Promise(resolve => { releaseRun = resolve; }); return 'late'; }, { triggerOnly: true });
+  const holdingDefinition = triggeredStep('parity-hold-grpc', { run: async () => { await new Promise(resolve => { releaseRun = resolve; }); return 'late'; } });
   await runner.register([definition, failDefinition, holdingDefinition], 2);
   fixture.push({ action: 'job_run', job: definition.name, runId: 'run-ok', leaseToken: 'lease-ok', input: { test: true }, heartbeatIntervalMs: 5, thread: { steps: [] } });
   await fixture.waitFor('job_complete', message => message.runId === 'run-ok');

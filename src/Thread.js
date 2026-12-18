@@ -1008,7 +1008,7 @@ export class ThreadInstance {
   /**
    * Create an invitation token for this thread
    * @param {Object} options - Invitation options
-   * @param {string} options.role - Required business/rulebook role (e.g., "supplier", "merchant")
+   * @param {string} options.role - Required label for the invited party (e.g., "supplier", "merchant")
    * @param {string} [options.accessLevel=Threadify.FOR_EXTERNAL] - Optional access level. Use Threadify.FOR_EXTERNAL (default), Threadify.FOR_OBSERVER, or Threadify.FOR_PARTICIPANT.
    * @param {string} [options.expiresIn="24h"] - Optional expiry duration
    * @returns {Promise<Object>} - Invitation response with token and metadata
@@ -1153,7 +1153,6 @@ export class ThreadInstance {
 
   /**
    * Mark the thread as completed on the server
-   * For rulebook-linked threads, this will be rejected unless terminal state is reached
    * @param {string|Object} reason - Optional reason for completion (string) or data object
    * @returns {Promise<Object>} - Server response
    */

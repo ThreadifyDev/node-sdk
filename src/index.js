@@ -3,7 +3,7 @@ import { Notification } from './Notification.js';
 import { DataRetriever } from './DataRetriever.js';
 import { engineEndpoints } from './Endpoints.js';
 import { GrpcTransport } from './GrpcTransport.js';
-import { step, NonRetryableError, markSdkConnected } from './Jobs.js';
+import { triggeredStep, NonRetryableError, markSdkConnected } from './Jobs.js';
 
 /**
  * @typedef {Object} ThreadifyConnectOptions
@@ -71,7 +71,7 @@ export class Threadify {
       throw new Error('maxInFlight must be between 1 and 100');
     }
     if (steps !== undefined && !Array.isArray(steps)) {
-      throw new TypeError('steps must be an array of step(...) definitions');
+      throw new TypeError('steps must be an array of triggeredStep(...) definitions');
     }
     if (!Number.isInteger(stepConcurrency) || stepConcurrency < 1 || stepConcurrency > 100) {
       throw new TypeError('stepConcurrency must be an integer between 1 and 100');
@@ -202,4 +202,4 @@ export class Threadify {
 export default Threadify;
 
 // Export classes and step helpers for direct usage (DataRetriever is now internal)
-export { Connection, ThreadInstance, Notification, step, NonRetryableError };
+export { Connection, ThreadInstance, Notification, triggeredStep, NonRetryableError };

@@ -89,12 +89,14 @@ call `ctx.triggerStep("send_receipt", { orderId })` to queue it. The SDK runs
 the callback on dispatch and checkpoints `send_receipt` when it succeeds.
 
 ```js
-import { Threadify, step } from "@threadify/sdk";
+import { Threadify, triggeredStep } from "@threadify/sdk";
 
-const sendReceipt = step("send_receipt", async ctx => {
-  await emailReceipt(ctx.input.orderId, { idempotencyKey: ctx.run.id });
-  ctx.success("Receipt sent");
-}, { triggerOnly: true });
+const sendReceipt = triggeredStep("send_receipt", {
+  run: async ctx => {
+    await emailReceipt(ctx.input.orderId, { idempotencyKey: ctx.run.id });
+    ctx.success("Receipt sent");
+  },
+});
 
 const conn = await Threadify.connect(engineUrl, apiKey, "orders", {
   steps: [sendReceipt],

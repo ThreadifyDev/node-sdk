@@ -145,12 +145,12 @@ There are two ways to join an existing thread:
 **Token-Based Join (Standard — Cross-Team & External Parties):**
 - Standard way to invite another team in your workspace or an external partner onto a thread
 - Uses a signed invitation token (JWT) created via `thread.inviteParty(...)` or Dashboard **Invite a team / party**
-- Token encodes the thread ID, role, access level, and expiry
+- Token encodes the thread ID, role label, access level, and expiry
 - Redeeming the token grants access and attaches the joining service's team to the thread
 
 **Direct Join by ID (Same Team Only):**
 - Allowed only for services in a team already on the thread
-- Requires the `threadId` and your rulebook role (joins as `participant`)
+- Takes the `threadId` and an optional role label (joins as `participant`)
 - Calling `join(threadId, role)` from a different team rejects with an `Error` whose `code` is `'invite_required'` — use an invitation token instead
 
 ---
@@ -162,12 +162,14 @@ call `ctx.triggerStep("send_receipt", { orderId })` to queue it. The SDK runs
 the callback on dispatch and checkpoints `send_receipt` when it succeeds.
 
 ```js
-import { Threadify, step } from "@threadify/sdk";
+import { Threadify, triggeredStep } from "@threadify/sdk";
 
-const sendReceipt = step("send_receipt", async ctx => {
-  await emailReceipt(ctx.input.orderId, { idempotencyKey: ctx.run.id });
-  ctx.success("Receipt sent");
-}, { triggerOnly: true });
+const sendReceipt = triggeredStep("send_receipt", {
+  run: async ctx => {
+    await emailReceipt(ctx.input.orderId, { idempotencyKey: ctx.run.id });
+    ctx.success("Receipt sent");
+  },
+});
 
 const conn = await Threadify.connect(engineUrl, apiKey, "orders", {
   steps: [sendReceipt],
@@ -210,9 +212,9 @@ const result = await thread.step('payment_processed', async ctx => {
 });
 ```
 
-### Work with Rulebooks (Predefined Workflows)
+### Work with Rulebooks
 
-Rulebooks enforce workflow structure and validate your steps automatically.
+Rulebooks validate steps and enforce rules as your workflow runs.
 
 ```javascript
 // Create an order with the latest version of its rulebook.
@@ -279,7 +281,7 @@ await thread.step('shipment_created', ctx => {
    - [Track a Simple Workflow](#track-a-simple-workflow)
    - [Link to External Systems](#link-to-external-systems)
    - [Handle Failures](#handle-failures-gracefully)
-   - [Work with Rulebooks](#work-with-rulebooks-predefined-workflows)
+   - [Work with Rulebooks](#work-with-rulebooks)
    - [Join an Existing Thread](#join-an-existing-thread)
 3. [Data Retrieval API](#data-retrieval-api)
    - [Connection Methods](#connection-methods)
@@ -571,6 +573,7 @@ connection.subscribe('rule.violated', 'product_delivery@order_placed', logEvent)
 connection.subscribe('step.success', 'order_placed', logEvent);
 connection.subscribe('step.failed', 'order_placed', logEvent);
 connection.subscribe('thread.completed', logEvent);
+connection.subscribe('thread.closed', logEvent);
 ```
 
 ### Flow Control & HPA Support

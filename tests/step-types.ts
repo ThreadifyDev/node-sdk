@@ -1,4 +1,4 @@
-import { step, Threadify } from '../index.js';
+import { triggeredStep, Threadify } from '../index.js';
 import type { Connection, ThreadInstance, StepResult } from '../index.js';
 import { ThreadifyBrowser } from '../browser.js';
 import type { Connection as BrowserConnection, StepScope } from '../browser.js';
@@ -39,16 +39,18 @@ thread.step('pay', () => 42, { success: 'Paid' });
 // @ts-expect-error Children cannot start another level.
 thread.step('pay', ctx => ctx.step('check', child => child.step('nested', () => {})));
 
-const receipt = step<{ orderId: string }>('send_receipt', async ctx => {
-  ctx.addContext({ orderId: ctx.input.orderId });
-  ctx.success('Sent');
-  return { sent: true };
-}, { triggerOnly: true });
+const receipt = triggeredStep<{ orderId: string }>('send_receipt', {
+  async run(ctx) {
+    ctx.addContext({ orderId: ctx.input.orderId });
+    ctx.success('Sent');
+    return { sent: true };
+  },
+});
 Threadify.connect('https://engine.test', 'key', 'orders', { steps: [receipt] });
-// @ts-expect-error A standalone step requires explicit registration for dispatch.
-step('missing', () => {});
-// @ts-expect-error Immediate calls belong on a thread or connection.
-step('immediate', () => {}, { triggerOnly: false });
+// @ts-expect-error A triggered step requires an options object with run.
+triggeredStep('missing');
+// @ts-expect-error triggerOnly was removed; triggeredStep is always Engine-dispatched.
+triggeredStep('legacy', { triggerOnly: true, run: () => {} });
 // @ts-expect-error The transport option was removed.
 Threadify.connect('https://engine.test', 'key', 'orders', { transport: 'websocket' });
 // @ts-expect-error The transport option was removed.

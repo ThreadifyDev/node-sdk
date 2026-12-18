@@ -140,12 +140,12 @@ function buildThreadView(data = {}) {
 }
 
 /** Register at startup. Only an Engine dispatch invokes the callback. */
-export function step(name, fn, options) {
+export function triggeredStep(name, options) {
   if (typeof name !== 'string' || !name.trim()) {
-    throw new TypeError('step() needs a non-empty name');
+    throw new TypeError('triggeredStep() needs a non-empty name');
   }
-  if (typeof fn !== 'function' || options?.triggerOnly !== true) {
-    throw new TypeError('Expected step(name, fn, { triggerOnly: true })');
+  if (!options || typeof options !== 'object' || typeof options.run !== 'function') {
+    throw new TypeError('Expected triggeredStep(name, { run, ... })');
   }
   const trimmed = name.trim();
   if (definedJobNames.has(trimmed)) {
@@ -192,8 +192,7 @@ export function step(name, fn, options) {
     timeoutMs,
     retryAttempts,
     retryBackoffMs,
-    triggerOnly: true,
-    run: fn,
+    run: options.run,
   };
   Object.defineProperty(def, JOB_MARK, { value: true });
   return Object.freeze(def);
@@ -226,7 +225,7 @@ export class AppJobRunner {
    */
   async register(jobs, concurrency = 10) {
     if (!Array.isArray(jobs)) {
-      throw new TypeError('steps must be an array of step(...) definitions');
+      throw new TypeError('steps must be an array of triggeredStep(...) definitions');
     }
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 100) {
       throw new TypeError('stepConcurrency must be an integer between 1 and 100');
@@ -235,7 +234,7 @@ export class AppJobRunner {
     const specs = [];
     for (const def of jobs) {
       if (!isAppJob(def)) {
-        throw new TypeError('Every entry in steps must be created with step(name, fn, { triggerOnly: true })');
+        throw new TypeError('Every entry in steps must be created with triggeredStep(name, { run })');
       }
       if (localMap.has(def.name)) {
         throw new Error(`Duplicate step name "${def.name}" passed to connect()`);

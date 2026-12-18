@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Server, ServerCredentials, Metadata } from '@grpc/grpc-js';
-import { Threadify, step, NonRetryableError } from '../src/index.js';
+import { Threadify, triggeredStep, NonRetryableError } from '../src/index.js';
 import { _resetJobsForTesting } from '../src/Jobs.js';
 import { ThreadifyService, OperationResponse } from '../src/generated/threadify/v1/sdk.js';
 
@@ -80,10 +80,11 @@ async function startMockEngine(t, onMessage) {
   };
 }
 
-test('a trigger-only definition requires triggerOnly: true', () => {
+test('triggeredStep requires a name and run callback', () => {
   _resetJobsForTesting();
-  assert.throws(() => step('send_receipt', () => {}), /triggerOnly/);
-  assert.throws(() => step('send_receipt', () => {}, { triggerOnly: false }), /triggerOnly/);
+  assert.throws(() => triggeredStep('send_receipt'), /triggeredStep/);
+  assert.throws(() => triggeredStep('send_receipt', {}), /triggeredStep/);
+  assert.throws(() => triggeredStep('send_receipt', () => {}), /triggeredStep/);
 });
 
 test('a dispatched step saves its own result once and replays it after a lost completion', { timeout: 5000 }, async t => {
@@ -103,13 +104,15 @@ test('a dispatched step saves its own result once and replays it after a lost co
     replyWith(reply);
     if (['job_complete', 'job_fail'].includes(msg.action)) resolveAttempt(msg);
   });
-  const receipt = step('send_receipt', ctx => {
-    calls++;
-    ctx.addContext({ order: ctx.input.order });
-    ctx.success('Receipt sent');
-    return { id: 42 };
-  }, { triggerOnly: true });
-  const declined = step('declined', ctx => ctx.failed('Declined'), { triggerOnly: true });
+  const receipt = triggeredStep('send_receipt', {
+    run: ctx => {
+      calls++;
+      ctx.addContext({ order: ctx.input.order });
+      ctx.success('Receipt sent');
+      return { id: 42 };
+    },
+  });
+  const declined = triggeredStep('declined', { run: ctx => ctx.failed('Declined') });
   const conn = await Threadify.connect(engine.url, 'k', 'orders', { steps: [receipt, declined] });
   t.after(async () => { await conn.close(); await engine.close(); });
   assert.equal(calls, 0);
@@ -170,32 +173,32 @@ test('trigger-only step registers, skips checkpointed steps on replay, saves new
 
   let step1Ran = false;
   let step2Ran = false;
-  const fulfill = step('fulfill_paid_order', async ctx => {
-    ctx.success('Dispatched');
-    assert.equal(ctx.run.id, 'run-1');
-    assert.equal(ctx.run.attempt, 2);
-    assert.equal(ctx.run.version, '3');
-    assert.equal(ctx.thread.has('payment_received'), true);
-
-    const reservation = await ctx.step('inventory_reserved', () => {
-      step1Ran = true;
-      return { id: 'res-fresh', ok: true };
-    }, { refs: (r) => ({ reservation_id: r.id }) });
-
-    assert.equal(reservation.id, 'res-replayed');
-
-    const shipment = await ctx.step('shipment_dispatched', () => {
-      step2Ran = true;
-      return { trackingNumber: 'TRK-42', reservationId: reservation.id };
-    }, { privateKeys: ['reservationId'] });
-
-    return { trackingNumber: shipment.trackingNumber };
-  }, {
-    triggerOnly: true,
+  const fulfill = triggeredStep('fulfill_paid_order', {
     description: 'Reserve stock and dispatch',
     version: '3',
     timeout: '5m',
     retries: { attempts: 4, backoff: '10s' },
+    async run(ctx) {
+      ctx.success('Dispatched');
+      assert.equal(ctx.run.id, 'run-1');
+      assert.equal(ctx.run.attempt, 2);
+      assert.equal(ctx.run.version, '3');
+      assert.equal(ctx.thread.has('payment_received'), true);
+
+      const reservation = await ctx.step('inventory_reserved', () => {
+        step1Ran = true;
+        return { id: 'res-fresh', ok: true };
+      }, { refs: (r) => ({ reservation_id: r.id }) });
+
+      assert.equal(reservation.id, 'res-replayed');
+
+      const shipment = await ctx.step('shipment_dispatched', () => {
+        step2Ran = true;
+        return { trackingNumber: 'TRK-42', reservationId: reservation.id };
+      }, { privateKeys: ['reservationId'] });
+
+      return { trackingNumber: shipment.trackingNumber };
+    },
   });
 
   const conn = await Threadify.connect(engine.url, 'test-key', 'order-service', {
@@ -265,12 +268,16 @@ test('NonRetryableError sends retryable=false and graceful close sends job_relea
     }
   });
 
-  const nonRetryJob = step('out_of_stock', async () => {
-    throw new NonRetryableError('Out of stock');
-  }, { triggerOnly: true });
-  const slowJob = step('slow_worker', async () => {
-    await new Promise((r) => setTimeout(r, 2000));
-  }, { triggerOnly: true });
+  const nonRetryJob = triggeredStep('out_of_stock', {
+    run: async () => {
+      throw new NonRetryableError('Out of stock');
+    },
+  });
+  const slowJob = triggeredStep('slow_worker', {
+    run: async () => {
+      await new Promise((r) => setTimeout(r, 2000));
+    },
+  });
 
   const conn = await Threadify.connect(engine.url, 'test-key', 'order-service', {
     steps: [nonRetryJob, slowJob],
@@ -316,11 +323,11 @@ test('NonRetryableError sends retryable=false and graceful close sends job_relea
 
 test('duplicate step names throw and registration clash rejects connect()', async t => {
   _resetJobsForTesting();
-  step('unique_job', () => {}, { triggerOnly: true });
-  assert.throws(() => step('unique_job', () => {}, { triggerOnly: true }), /Duplicate step name/);
+  triggeredStep('unique_job', { run: () => {} });
+  assert.throws(() => triggeredStep('unique_job', { run: () => {} }), /Duplicate step name/);
 
   _resetJobsForTesting();
-  const conflictJob = step('clashing_job', () => {}, { triggerOnly: true });
+  const conflictJob = triggeredStep('clashing_job', { run: () => {} });
   const engine = await startMockEngine(t, (replyWith, msg) => {
     if (msg.action === 'register_jobs') {
       replyWith({
@@ -341,11 +348,12 @@ test('duplicate step names throw and registration clash rejects connect()', asyn
   await engine.close();
 });
 
-test('CommonJS build exports step and NonRetryableError', async () => {
+test('CommonJS build exports triggeredStep and NonRetryableError', async () => {
   const { createRequire } = await import('node:module');
   const req = createRequire(import.meta.url);
   const cjs = req('../dist/index.cjs');
-  assert.equal(typeof cjs.step, 'function');
+  assert.equal(typeof cjs.triggeredStep, 'function');
+  assert.equal(typeof cjs.step, 'undefined');
   assert.equal(typeof cjs.NonRetryableError, 'function');
   const err = new cjs.NonRetryableError('boom');
   assert.equal(err.name, 'NonRetryableError');

@@ -68,7 +68,7 @@ module.exports = {
   Connection,
   ThreadInstance,
   Notification,
-  step,
+  triggeredStep,
   NonRetryableError,
   default: Threadify
 };
