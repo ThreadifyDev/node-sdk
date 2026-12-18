@@ -2,6 +2,12 @@
 
 All notable changes to the Threadify SDK will be documented in this file.
 
+## [0.9.0] - 2026-12-18
+
+### Changed (breaking)
+
+- Replaced `step(..., { triggerOnly: true })` with `triggeredStep(name, { run, version, timeout, ... })` for Engine-triggered worker steps registered via `Threadify.connect(..., { steps })`.
+
 ## [0.8.0] - 2026-12-16
 
 ### Changed (breaking)
