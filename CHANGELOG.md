@@ -2,6 +2,12 @@
 
 All notable changes to the Threadify SDK will be documented in this file.
 
+## [0.10.0] - 2026-12-19
+
+### Added
+
+- Added `connection.getProfile(slug, refValue, options)`, `connection.getProfileSection(slug, refValue, section, options)`, and `connection.listProfileEntities(slug, options)` (and matching `DataRetriever` methods and TypeScript types) for reading sectioned Entity Profile data and incremental ETL exports over `/v1/profiles`.
+
 ## [0.9.0] - 2026-12-18
 
 ### Changed (breaking)
