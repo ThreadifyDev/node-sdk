@@ -125,6 +125,36 @@ export class Connection {
   }
 
   /**
+   * Fetch evaluated sectioned profile data for an entity (full profile or selected sections).
+   * @param {string} slug - Profile slug (e.g. 'customers')
+   * @param {string} refValue - Entity reference value (e.g. 'cust_123')
+   * @param {Object} [options] - { sections?: string[], range?: '7d'|'30d'|'90d'|'all', version?: number }
+   */
+  async getProfile(slug, refValue, options = {}) {
+    return this._getDataRetriever().getProfile(slug, refValue, options);
+  }
+
+  /**
+   * Fetch a single named section of an entity's profile data.
+   * @param {string} slug - Profile slug
+   * @param {string} refValue - Entity reference value
+   * @param {string} section - Section key (e.g. 'billing')
+   * @param {Object} [options] - { range?: '7d'|'30d'|'90d'|'all', version?: number }
+   */
+  async getProfileSection(slug, refValue, section, options = {}) {
+    return this._getDataRetriever().getProfileSection(slug, refValue, section, options);
+  }
+
+  /**
+   * List or incrementally export entity profiles with sectioned data (for ETLs & batch sync).
+   * @param {string} slug - Profile slug
+   * @param {Object} [options] - { sections?, range?, version?, updatedSince?, limit?, offset?, includeData? }
+   */
+  async listProfileEntities(slug, options = {}) {
+    return this._getDataRetriever().listProfileEntities(slug, options);
+  }
+
+  /**
    * Get thread chain starting from any thread
    * @param {string} startThreadId - Starting thread ID (can be any thread in the chain)
    * @param {number} maxDepth - Maximum depth to traverse downward (default: 3)

@@ -388,6 +388,43 @@ export class GraphQLClient {
     this.apiKey = apiKey;
   }
 
+  /** Derive the Engine REST base URL from the GraphQL URL. */
+  getBaseUrl() {
+    return this.graphqlUrl.replace(/\/graphql\/?$/, '');
+  }
+
+  /** Execute an authenticated REST GET against the Engine API. */
+  async restGet(path, params = {}) {
+    const url = new URL(`${this.getBaseUrl()}${path}`);
+    for (const [k, v] of Object.entries(params)) {
+      if (v === undefined || v === null || v === '') continue;
+      if (Array.isArray(v)) {
+        if (v.length > 0) url.searchParams.set(k, v.join(','));
+      } else {
+        url.searchParams.set(k, String(v));
+      }
+    }
+    const response = await fetch(url.toString(), {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        ...(this.apiKey ? { 'X-API-Key': this.apiKey } : {})
+      },
+      credentials: 'same-origin'
+    });
+    const text = await response.text();
+    let parsed = null;
+    try { parsed = text ? JSON.parse(text) : null; } catch { /* ignore */ }
+    if (!response.ok) {
+      const msg = (parsed && (parsed.message || parsed.error)) || `${response.status} ${response.statusText}`;
+      const error = new Error(`Profile API request failed: ${msg}`);
+      error.status = response.status;
+      error.code = response.status === 429 ? 'THREADIFY_ALLOWANCE_EXCEEDED' : 'THREADIFY_HTTP_ERROR';
+      throw error;
+    }
+    return parsed;
+  }
+
   /**
    * Execute a GraphQL query
    * @param {string} query - GraphQL query string
@@ -567,5 +604,55 @@ export class DataRetriever {
     return data.threadChain.map(threadData => 
       new ArchivedThread(threadData, this.graphqlClient)
     );
+  }
+
+  /**
+   * Fetch evaluated sectioned profile data for an entity.
+   * @param {string} slug - Profile slug (e.g. 'customers')
+   * @param {string} refValue - Entity reference value (e.g. 'cust_123')
+   * @param {Object} [options] - { sections?: string[], range?: '7d'|'30d'|'90d'|'all', version?: number }
+   */
+  async getProfile(slug, refValue, { sections, range, version } = {}) {
+    if (!slug || !refValue) {
+      throw new TypeError('slug and refValue are required');
+    }
+    const path = `/v1/profiles/${encodeURIComponent(slug)}/entities/${encodeURIComponent(refValue)}`;
+    return this.graphqlClient.restGet(path, { sections, range, version });
+  }
+
+  /**
+   * Fetch one named section of an entity's profile data.
+   * @param {string} slug - Profile slug
+   * @param {string} refValue - Entity reference value
+   * @param {string} section - Section key (e.g. 'billing')
+   * @param {Object} [options] - { range?: '7d'|'30d'|'90d'|'all', version?: number }
+   */
+  async getProfileSection(slug, refValue, section, { range, version } = {}) {
+    if (!slug || !refValue || !section) {
+      throw new TypeError('slug, refValue, and section are required');
+    }
+    const path = `/v1/profiles/${encodeURIComponent(slug)}/entities/${encodeURIComponent(refValue)}/sections/${encodeURIComponent(section)}`;
+    return this.graphqlClient.restGet(path, { range, version });
+  }
+
+  /**
+   * List or incrementally export entity profiles with sectioned data (for ETLs & batch sync).
+   * @param {string} slug - Profile slug
+   * @param {Object} [options] - { sections?, range?, version?, updatedSince?, limit?, offset?, includeData? }
+   */
+  async listProfileEntities(slug, { sections, range, version, updatedSince, limit, offset, includeData } = {}) {
+    if (!slug) {
+      throw new TypeError('slug is required');
+    }
+    const path = `/v1/profiles/${encodeURIComponent(slug)}/entities`;
+    return this.graphqlClient.restGet(path, {
+      sections,
+      range,
+      version,
+      updated_since: updatedSince instanceof Date ? updatedSince.toISOString() : updatedSince,
+      limit,
+      offset,
+      include_data: includeData === false ? 'false' : undefined
+    });
   }
 }
